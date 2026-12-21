@@ -18,6 +18,7 @@ struct GfxBase *GfxBase;
 struct Library *CyberGfxBase;
 struct Library *LowLevelBase;
 struct Device *TimerBase;
+struct Library *AslBase;
 
 static struct MsgPort *timer_port;
 static struct timerequest *timer_io;
@@ -73,6 +74,7 @@ int os_open(void)
         return 0;
     }
     CyberGfxBase = OpenLibrary("cybergraphics.library", 41);    /* optional: RTG */
+    AslBase = OpenLibrary("asl.library", 38);                  /* optional: the screen mode requester */
     LowLevelBase = OpenLibrary("lowlevel.library", 40);         /* optional: joypads */
     timer_port = CreateMsgPort();
     timer_io = timer_port ? (struct timerequest *)CreateIORequest(timer_port, sizeof(*timer_io)) : NULL;
@@ -89,14 +91,14 @@ int os_open(void)
 
 int os_arguments(struct os_arguments *arguments)
 {
-    enum { ASSETS, BOTH, RIGHT, MODE, NOSOUND, FPS, TEST, SECONDS, SIZE, ARGB, COUNT };
+    enum { ASSETS, BOTH, RIGHT, MODE, NOSOUND, FPS, TEST, SECONDS, SIZE, ARGB, INTEGER, AUTO, UNIT, COUNT };
     LONG values[COUNT] = { 0 };
     struct RDArgs *read;
 
     memset(arguments, 0, sizeof(*arguments));
     if (!((struct Process *)FindTask(NULL))->pr_CLI)
         return 1;
-    read = ReadArgs((STRPTR)"ASSETS/K,BOTH/S,RIGHT/S,MODE/K,NOSOUND/S,FPS/S,TEST/S,SECONDS/K/N,SIZE/K/N,ARGB/S", values, NULL);
+    read = ReadArgs((STRPTR)"ASSETS/K,BOTH/S,RIGHT/S,MODE/K,NOSOUND/S,FPS/S,TEST/S,SECONDS/K/N,SIZE/K/N,ARGB/S,INTEGER/S,AUTO/S,UNIT/K/N", values, NULL);
     if (!read)
     {
         PrintFault(IoErr(), (STRPTR)"OutRunners");
@@ -111,6 +113,9 @@ int os_arguments(struct os_arguments *arguments)
     arguments->fps = values[FPS] != 0;
     arguments->test = values[TEST] != 0;
     arguments->argb = values[ARGB] != 0;
+    arguments->integer = values[INTEGER] != 0;
+    arguments->automatic = values[AUTO] != 0;
+    arguments->unit = values[UNIT] ? *(const ULONG *)values[UNIT] : 0;
     arguments->size = values[SIZE] ? *(const ULONG *)values[SIZE] : 0;
     arguments->seconds = values[SECONDS] ? *(const ULONG *)values[SECONDS] : 0;
     FreeArgs(read);
@@ -130,6 +135,9 @@ void os_close(void)
     if (timer_port)
         DeleteMsgPort(timer_port);
     timer_port = NULL;
+    if (AslBase)
+        CloseLibrary(AslBase);
+    AslBase = NULL;
     if (LowLevelBase)
         CloseLibrary(LowLevelBase);
     LowLevelBase = NULL;

@@ -17,8 +17,8 @@ int os_open(void);                  /* libraries and timer; 0 when one is missin
 struct os_arguments
 {
     char assets[256];               /* the folder, "" for PROGDIR:assets */
-    int both, right, no_sound, fps, test, argb;
-    uint32_t mode, size, seconds;
+    int both, right, no_sound, fps, test, argb, integer, automatic;
+    uint32_t mode, size, seconds, unit;
 };
 int os_arguments(struct os_arguments *arguments);   /* the Shell's; none from Workbench. 0: wrong, said */
 void os_close(void);                /* everything below too; safe to call twice */
@@ -35,9 +35,14 @@ struct os_display
     char text[128];                 /* what was opened */
 };
 
-/* A screen for 'views' pictures of 320x224 side by side; mode_id 0 picks one, at least 'size' wide. 'argb': the
-   pictures go through the graphics library's own conversion. NULL: no mode fits */
-const struct os_display *os_display_open(int views, uint32_t mode_id, uint32_t size, int argb);
+/* Asks for a screen mode, the last one chosen to begin with. 0: cancelled. *mode_id stays 0 (pick one) without
+   asl.library */
+int os_display_choose(int views, uint32_t *mode_id);
+
+/* A screen for 'views' pictures of 320x224 side by side; mode_id 0 picks one, at least 'size' wide. The pictures
+   are scaled to it, 4:3, or with 'integer' to whole multiples. 'argb': they go through the graphics library's own
+   conversion. NULL: no mode fits */
+const struct os_display *os_display_open(int views, uint32_t mode_id, uint32_t size, int argb, int integer);
 void os_display_close(void);
 /* picture 'view' (0-1) of 'views': width x height pixels, pitch in bytes */
 void os_display_show(int view, int views, const void *pixels, int pitch, int width, int height);
@@ -58,7 +63,7 @@ enum
 uint32_t os_pad(int port);                  /* 0 with no joystick there */
 
 /* ---- os_sound.c: ahi.device from a process of its own ---- */
-int os_sound_open(uint32_t rate);           /* 0: no AHI, the game goes on without sound */
+int os_sound_open(uint32_t rate, uint32_t unit);    /* AHI's unit, 0-3. 0: no AHI, the game goes on without sound */
 void os_sound_close(void);
 /* 'frames' stereo samples; dropped when more than 'most' frames already wait */
 void os_sound_queue(const int16_t *samples, uint32_t frames, uint32_t most);

@@ -5,6 +5,7 @@
 #include <intuition/screens.h>
 #include <graphics/displayinfo.h>
 #include <graphics/modeid.h>
+#include <libraries/asl.h>
 #include <libraries/lowlevel.h>
 #include <devices/inputevent.h>
 #include <dos/dos.h>
@@ -14,24 +15,29 @@
 #include <proto/graphics.h>
 #include <proto/cybergraphics.h>
 #include <proto/lowlevel.h>
+#include <proto/asl.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "os.h"
 
 #define VIEW_WIDTH  320
+#define MODE_FILE   "PROGDIR:orunners.screenmode"
 #define VIEW_HEIGHT 224
 
 extern struct IntuitionBase *IntuitionBase;
 extern struct GfxBase *GfxBase;
 extern struct Library *CyberGfxBase;
 extern struct Library *LowLevelBase;
+extern struct Library *AslBase;
 
 static struct Screen *screen;
 static struct Window *window;
 static UWORD *no_pointer;
-static UBYTE *doubled;                  /* a picture at twice its size, when the mode is twice as large */
-static int scale = 1;
+static int box_width, box_height;       /* a picture on the screen */
+static UBYTE *scaled;                   /* a row of it, and after that, unless it goes to memory, all of it */
+static UWORD columns[8192];             /* the picture's column for each of the box's */
+static BOOL text_shown, whole_multiples;
 static enum { TO_MEMORY, TO_ARGB, TO_CHUNKY } way;    /* how a picture gets to the screen */
 static BOOL force_argb;
 static ULONG least_width;
@@ -173,20 +179,42 @@ static LONG choose_way(ULONG mode)
     return PIXFMT_ARGB32;
 }
 
+/* The place a picture gets: 4:3, as on the arcade's monitor, as large as fits. A graphics card's pixels are taken
+   to be square; the chipset's are not, but each of its modes fills a 4:3 screen */
+static void size_box(ULONG mode, int views)
+{
+    const int width = display.width / views, height = display.height;
+    int fit = width * 3 / 4 < height ? width * 3 / 4 : height;
+
+    if (!is_rtg(mode))
+    {
+        box_width = width / VIEW_WIDTH * VIEW_WIDTH;
+        box_height = height / VIEW_HEIGHT * VIEW_HEIGHT;
+    }
+    else if (whole_multiples || fit < VIEW_HEIGHT * 5 / 4)      /* (too small a change to be worth uneven pixels) */
+    {
+        const int across = width / VIEW_WIDTH, down = height / VIEW_HEIGHT, times = across < down ? across : down;
+
+        box_width = VIEW_WIDTH * times;
+        box_height = VIEW_HEIGHT * times;
+    }
+    else
+    {
+        box_width = fit * 4 / 3 & ~3;
+        box_height = fit;
+    }
+}
+
 static BOOL try_mode(ULONG mode, int views)
 {
     static const char *const names[] = { "direct", "ARGB", "chunky" };
     LONG width, height, format, depth = 8;
 
     if (mode == INVALID_ID || !mode_size(mode, &width, &height)
-        || width < views * VIEW_WIDTH || height < VIEW_HEIGHT)
+        || width < views * VIEW_WIDTH || height < VIEW_HEIGHT || width > 8192)
         return FALSE;
     if (is_rtg(mode))
-    {
         depth = GetCyberIDAttr(CYBRIDATTR_DEPTH, mode);
-        if (!bytes_of(GetCyberIDAttr(CYBRIDATTR_PIXFMT, mode)))
-            return FALSE;
-    }
     screen = OpenScreenTags(NULL, SA_DisplayID, mode, SA_Width, width, SA_Height, height, SA_Depth, depth,
                             SA_ColorMapEntries, 256, SA_Overscan, OSCAN_STANDARD, SA_Quiet, TRUE,
                             SA_ShowTitle, FALSE, SA_Type, CUSTOMSCREEN,
@@ -203,9 +231,10 @@ static BOOL try_mode(ULONG mode, int views)
     }
     display.width = width;
     display.height = height;
-    scale = width >= 2 * views * VIEW_WIDTH && height >= 2 * VIEW_HEIGHT ? 2 : 1;
-    sprintf(display.text, "mode 0x%08lx, %ldx%ld, %d bits, %s%s, format %ld, %s", (unsigned long)mode, (long)width, (long)height,
-            display.pixel_bytes * 8, is_rtg(mode) ? "RTG" : "native chipset", scale == 2 ? ", doubled" : "", (long)format, names[way]);
+    size_box(mode, views);
+    sprintf(display.text, "mode 0x%08lx, %ldx%ld, %d bits, %s, picture %dx%d, format %ld, %s", (unsigned long)mode,
+            (long)width, (long)height, display.pixel_bytes * 8, is_rtg(mode) ? "RTG" : "native chipset",
+            box_width, box_height, (long)format, names[way]);
     for (ULONG colour = 0; colour < 32768; colour++)
         pixels[colour] = pixel_of(format, colour & 31, colour >> 5 & 31, colour >> 10 & 31);
     return TRUE;
@@ -226,7 +255,8 @@ static BOOL pick_rtg(int views)
                                                CYBRBIDTG_NominalHeight, sizes[size][1],
                                                CYBRBIDTG_Depth, depths[depth], TAG_END);
 
-            if (sizes[size][0] >= least_width && mode != INVALID_ID && is_rtg(mode) && try_mode(mode, views))
+            if (sizes[size][0] >= least_width && mode != INVALID_ID && is_rtg(mode)
+                && bytes_of(GetCyberIDAttr(CYBRIDATTR_PIXFMT, mode)) && try_mode(mode, views))
                 return TRUE;
         }
     return FALSE;
@@ -244,8 +274,57 @@ static BOOL pick_native(int views)
                                BIDTAG_Depth, 8, TAG_END), views);
 }
 
-const struct os_display *os_display_open(int views, uint32_t mode_id, uint32_t size, int argb)
+/* ---- the requester ---- */
+
+static ULONG last_mode(void)
 {
+    unsigned long mode = 0;
+    FILE *file = fopen(MODE_FILE, "r");
+
+    if (file)
+    {
+        if (fscanf(file, "%lx", &mode) != 1)
+            mode = 0;
+        fclose(file);
+    }
+    if (mode && ModeNotAvailable(mode) == 0)
+        return mode;
+    mode = INVALID_ID;
+    if (CyberGfxBase)
+        mode = BestCModeIDTags(CYBRBIDTG_NominalWidth, 640, CYBRBIDTG_NominalHeight, 480, CYBRBIDTG_Depth, 16, TAG_END);
+    return mode != INVALID_ID ? mode : PAL_MONITOR_ID | LORES_KEY;
+}
+
+int os_display_choose(int views, uint32_t *mode_id)
+{
+    struct ScreenModeRequester *requester;
+    BOOL chosen;
+    FILE *file;
+
+    *mode_id = 0;
+    if (!AslBase || !(requester = AllocAslRequestTags(ASL_ScreenModeRequest,
+            ASLSM_TitleText, (ULONG)"OutRunners: choose a screen mode", ASLSM_InitialDisplayID, last_mode(),
+            ASLSM_MinWidth, views * VIEW_WIDTH, ASLSM_MinHeight, 200, ASLSM_MinDepth, 8, ASLSM_MaxDepth, 32,
+            ASLSM_InitialHeight, 300, TAG_END)))
+        return 1;
+    chosen = AslRequest(requester, NULL);
+    if (chosen)
+    {
+        *mode_id = requester->sm_DisplayID;
+        if ((file = fopen(MODE_FILE, "w")))
+        {
+            fprintf(file, "0x%08lx\n", (unsigned long)*mode_id);
+            fclose(file);
+        }
+    }
+    FreeAslRequest(requester);
+    return chosen;
+}
+
+const struct os_display *os_display_open(int views, uint32_t mode_id, uint32_t size, int argb, int integer)
+{
+    whole_multiples = integer != 0;
+    text_shown = FALSE;
     force_argb = argb;
     least_width = size;
     os_display_close();
@@ -255,9 +334,8 @@ const struct os_display *os_display_open(int views, uint32_t mode_id, uint32_t s
                             WA_Width, screen->Width, WA_Height, screen->Height, WA_Backdrop, TRUE,
                             WA_Borderless, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE, WA_NoCareRefresh, TRUE,
                             WA_IDCMP, IDCMP_RAWKEY | IDCMP_INACTIVEWINDOW, TAG_END);
-    if (scale == 2)
-        doubled = AllocVec(4UL * 416 * VIEW_HEIGHT * display.pixel_bytes, MEMF_ANY);
-    if (!window || (scale == 2 && !doubled))
+    scaled = AllocVec((ULONG)box_width * display.pixel_bytes * (way == TO_MEMORY ? 1 : 1 + box_height), MEMF_ANY);
+    if (!window || !scaled)
     {
         os_display_close();
         return NULL;
@@ -283,8 +361,8 @@ void os_display_close(void)
     screen = NULL;
     FreeVec(no_pointer);
     no_pointer = NULL;
-    FreeVec(doubled);
-    doubled = NULL;
+    FreeVec(scaled);
+    scaled = NULL;
     memset(os_keys, 0, sizeof(os_keys));
 }
 
@@ -294,63 +372,110 @@ void os_display_clear(void)
         SetRast(window->RPort, 0);
 }
 
-static void double_picture(const UBYTE *from, int pitch, int width, int height)
+/* One row of a picture, 'width' pixels made box_width by repeating some */
+static void scale_row(const UBYTE *from, int width)
 {
-    const ULONG row_bytes = (ULONG)width * 2 * display.pixel_bytes;
-    UBYTE *to = doubled;
+    static int mapped_from, mapped_to;
+    const int times = box_width % width == 0 ? box_width / width : 0;
 
-    for (int y = 0; y < height; y++, from += pitch, to += 2 * row_bytes)
+    if (!times && (mapped_from != width || mapped_to != box_width))
     {
-        if (display.pixel_bytes == 2)
-        {
-            const UWORD *in = (const UWORD *)from;
-            ULONG *out = (ULONG *)to;
+        for (int x = 0; x < box_width; x++)
+            columns[x] = (UWORD)((ULONG)x * width / box_width);
+        mapped_from = width;
+        mapped_to = box_width;
+    }
+    if (display.pixel_bytes == 2)
+    {
+        const UWORD *in = (const UWORD *)from;
+        ULONG *out = (ULONG *)scaled;
 
+        if (times == 2 || times == 4)
             for (int x = 0; x < width; x++)
             {
-                const ULONG pixel = in[x];
+                const ULONG two = (ULONG)in[x] << 16 | in[x];
 
-                out[x] = pixel << 16 | pixel;
+                *out++ = two;
+                if (times == 4)
+                    *out++ = two;
             }
-        }
-        else if (display.pixel_bytes == 4)
+        else if (times)
         {
-            const ULONG *in = (const ULONG *)from;
-            ULONG *out = (ULONG *)to;
+            UWORD *one = (UWORD *)scaled;
 
-            for (int x = 0; x < width; x++, out += 2)
-                out[0] = out[1] = in[x];
+            for (int x = 0; x < width; x++)
+                for (int time = 0; time < times; time++)
+                    *one++ = in[x];
         }
         else
+            for (const UWORD *column = columns; column < columns + box_width; column += 2)
+                *out++ = (ULONG)in[column[0]] << 16 | in[column[1]];
+    }
+    else if (display.pixel_bytes == 4)
+    {
+        const ULONG *in = (const ULONG *)from;
+        ULONG *out = (ULONG *)scaled;
+
+        if (times)
             for (int x = 0; x < width; x++)
-                to[2 * x] = to[2 * x + 1] = from[x];
-        CopyMem(to, to + row_bytes, row_bytes);
+                for (int time = 0; time < times; time++)
+                    *out++ = in[x];
+        else
+            for (const UWORD *column = columns; column < columns + box_width; column++)
+                *out++ = in[*column];
+    }
+    else
+    {
+        UBYTE *out = scaled;
+
+        if (times)
+            for (int x = 0; x < width; x++)
+                for (int time = 0; time < times; time++)
+                    *out++ = from[x];
+        else
+            for (const UWORD *column = columns; column < columns + box_width; column++)
+                *out++ = from[*column];
+    }
+}
+
+/* 'rows' rows of a picture of 'width' x 'height', scaled to the box, one under the other every 'to_bytes' bytes */
+static void put_rows(UBYTE *to, ULONG to_bytes, const UBYTE *from, int pitch, int width, int height, int rows)
+{
+    const ULONG bytes = (ULONG)box_width * display.pixel_bytes;
+    int last = -1;
+
+    for (int row = 0; row < rows; row++, to += to_bytes)
+    {
+        const int source = row * height / box_height;
+
+        if (width == box_width)
+        {
+            CopyMem((APTR)(from + source * pitch), to, bytes);
+            continue;
+        }
+        if (source != last)
+            scale_row(from + source * pitch, width);
+        last = source;
+        CopyMem(scaled, to, bytes);     /* (the screen's memory is slow to read back) */
     }
 }
 
 void os_display_show(int view, int views, const void *picture, int pitch, int width, int height)
 {
-    const int room = display.width / views / scale;
     const UBYTE *from = picture;
-    int left, top;
+    int left, top, rows = box_height;
 
     if (!window)
         return;
-    if (width > room)                   /* (the board's wide mode, 416 pixels: its middle) */
+    if (width > box_width)              /* (the board's wide mode, 416 pixels, on a small screen: its middle) */
     {
-        from += (width - room) / 2 * display.pixel_bytes;
-        width = room;
+        from += (width - box_width) / 2 * display.pixel_bytes;
+        width = box_width;
     }
-    left = display.width / 2 - views * width * scale / 2 + view * width * scale;
-    top = (display.height - height * scale) / 2;
-    if (scale == 2)
-    {
-        double_picture(from, pitch, width, height);
-        from = doubled;
-        width *= 2;
-        height *= 2;
-        pitch = width * display.pixel_bytes;
-    }
+    left = (display.width - views * box_width) / 2 + view * box_width;
+    top = (display.height - box_height) / 2;
+    if (text_shown && top + rows > display.height - window->RPort->TxHeight)
+        rows = display.height - window->RPort->TxHeight - top;
     if (way == TO_MEMORY)
     {
         APTR lock;
@@ -360,15 +485,22 @@ void os_display_show(int view, int views, const void *picture, int pitch, int wi
 
         if (!to)
             return;
-        to += top * row_bytes + left * display.pixel_bytes;
-        for (int row = 0; row < height; row++, from += pitch, to += row_bytes)
-            CopyMem((APTR)from, to, width * display.pixel_bytes);
+        put_rows(to + top * row_bytes + left * display.pixel_bytes, row_bytes, from, pitch, width, height, rows);
         UnLockBitMap(lock);
+        return;
     }
-    else if (way == TO_ARGB)
-        WritePixelArray((APTR)from, 0, 0, pitch, window->RPort, left, top, width, height, RECTFMT_ARGB);
+    if (width != box_width || height != box_height)
+    {
+        UBYTE *whole = scaled + box_width * display.pixel_bytes;     /* (after the row scale_row makes) */
+
+        put_rows(whole, box_width * display.pixel_bytes, from, pitch, width, height, rows);
+        pitch = box_width * display.pixel_bytes;
+        from = whole;
+    }
+    if (way == TO_ARGB)
+        WritePixelArray((APTR)from, 0, 0, pitch, window->RPort, left, top, box_width, rows, RECTFMT_ARGB);
     else
-        WriteChunkyPixels(window->RPort, left, top, left + width - 1, top + height - 1, (UBYTE *)from, pitch);
+        WriteChunkyPixels(window->RPort, left, top, left + box_width - 1, top + rows - 1, (UBYTE *)from, pitch);
 }
 
 void os_display_text(const char *text)
@@ -380,6 +512,7 @@ void os_display_text(const char *text)
     port = window->RPort;
     SetAPen(port, 0);
     RectFill(port, 0, display.height - port->TxHeight, display.width - 1, display.height - 1);
+    text_shown = text != NULL;          /* (the pictures leave the line alone) */
     if (!text)
         return;
     SetAPen(port, 255);

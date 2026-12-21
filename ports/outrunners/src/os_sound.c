@@ -26,7 +26,7 @@ static volatile LONG started;           /* 0 not yet, 1 playing, -1 failed */
 static volatile BOOL finished;
 static volatile ULONG gaps;
 static volatile BOOL flowing;
-static ULONG sound_rate;
+static ULONG sound_rate, sound_unit;
 static struct Task *parent;
 static BYTE parent_signal = -1;
 static BOOL running;
@@ -65,7 +65,7 @@ static void sound_process(void)
     if (port && buffers && (io[0] = (struct AHIRequest *)CreateIORequest(port, sizeof(struct AHIRequest))))
     {
         io[0]->ahir_Version = 4;
-        open = OpenDevice((STRPTR)AHINAME, AHI_DEFAULT_UNIT, (struct IORequest *)io[0], 0) == 0;
+        open = OpenDevice((STRPTR)AHINAME, sound_unit, (struct IORequest *)io[0], 0) == 0;
     }
     if (open && (io[1] = AllocVec(sizeof(struct AHIRequest), MEMF_PUBLIC)))
         CopyMem(io[0], io[1], sizeof(struct AHIRequest));
@@ -114,8 +114,9 @@ static void sound_process(void)
     Signal(parent, 1UL << parent_signal);
 }
 
-int os_sound_open(uint32_t rate)
+int os_sound_open(uint32_t rate, uint32_t unit)
 {
+    sound_unit = unit;
     parent = FindTask(NULL);
     if (parent_signal < 0 && (parent_signal = AllocSignal(-1)) < 0)
         return 0;

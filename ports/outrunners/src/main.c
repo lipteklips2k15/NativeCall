@@ -344,44 +344,67 @@ static void on_log(const char *message)
 
 /* ---- the start ---- */
 
-static bool load_game(void)
+static const char *game_folder(void)
 {
-    const char *folder = arguments.assets[0] ? arguments.assets : "PROGDIR:assets";
-    const char *problem;
+    return arguments.assets[0] ? arguments.assets : "PROGDIR:assets";
+}
+
+static bool have_game(void)
+{
     char text[600];
     FILE *probe;
 
-    snprintf(text, sizeof(text), "%s/data/layout.json", folder);
-    if (!(probe = fopen(text, "rb")))
+    snprintf(text, sizeof(text), "%s/data/layout.json", game_folder());
+    if ((probe = fopen(text, "rb")))
     {
-        snprintf(text, sizeof(text), "The game's data is not in %s.\n"
-            "Extract it from your own ROM set on a PC (see README.md)\n"
-            "and copy the folder 'assets' next to this program.\n"
-            "OutRunners TEST checks picture and sound without it.", folder);
-        os_message(text);
-        return false;
+        fclose(probe);
+        return true;
     }
-    fclose(probe);
-    printf("Loading...\n");
-    fflush(stdout);
-    if ((problem = assets_load(folder)) != NULL)
+    snprintf(text, sizeof(text), "The game's data is not in %s.\n"
+        "Extract it from your own ROM set on a PC (see README.md)\n"
+        "and copy the folder 'assets' next to this program.\n"
+        "OutRunners TEST checks picture and sound without it.", game_folder());
+    os_message(text);
+    return false;
+}
+
+static bool load_game(void)
+{
+    const uint32_t start = os_ms();
+    const char *problem;
+    char text[600];
+
+    os_display_text("Loading...");
+    if ((problem = assets_load(game_folder())) != NULL)
     {
+        os_display_close();
         snprintf(text, sizeof(text), "The game's data cannot be read:\n%s", problem);
         os_message(text);
         return false;
     }
-    printf("Loaded in %lu ms\n", (unsigned long)os_ms());
+    os_display_text(NULL);
+    printf("Loaded in %lu ms\n", (unsigned long)(os_ms() - start));
     return true;
 }
 
+/* The mode comes from the arguments or the requester, which asks again after one that cannot be used */
 static bool open_display(void)
 {
-    display = os_display_open(arguments.both ? 2 : 1, arguments.mode, arguments.size, arguments.argb);
-    if (!display)
+    const int views = arguments.both ? 2 : 1;
+    const bool ask = !arguments.mode && !arguments.size && !arguments.automatic;
+
+    do
     {
-        os_message(arguments.mode ? "That screen mode cannot be used." : "No screen mode fits the game.");
-        return false;
+        if (ask && !os_display_choose(views, &arguments.mode))
+            return false;
+        display = os_display_open(views, arguments.mode, arguments.size, arguments.argb, arguments.integer);
+        if (!display)
+            os_message(arguments.mode ? "That screen mode cannot be used: it is too small, or did not open."
+                : "No screen mode fits the game.");
     }
+    while (!display && ask && arguments.mode);
+    if (!display)
+        return false;
     printf("%s\n", display->text);
     video_fast_format(display->pixel_bytes, display->pixels);
     video_fast_screens(arguments.both ? 3 : 1u << shown_screen);
@@ -421,12 +444,18 @@ static int port_main(void)
         return 20;
     shown_screen = arguments.right;
     show_fps = arguments.fps;
-    if (!arguments.test && !load_game())
+    if (!arguments.test && !have_game())
         return 10;
     if (!open_display())
+        return 5;
+    if (!arguments.test && !load_game())
         return 10;
-    if (!arguments.no_sound && !(sound = os_sound_open(sound_mix_rate())))
-        printf("No ahi.device: playing without sound\n");
+    if (!arguments.no_sound)
+    {
+        sound = os_sound_open(sound_mix_rate(), arguments.unit);
+        printf(sound ? "Sound: ahi.device, unit %lu\n" : "ahi.device unit %lu did not open: no sound\n",
+            (unsigned long)arguments.unit);
+    }
     if (arguments.test)
         selftest_run(display, sound, arguments.both, arguments.seconds);
     else

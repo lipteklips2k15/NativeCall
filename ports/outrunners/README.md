@@ -10,10 +10,11 @@ still being tried out.
 ## What you need
 
 - 68040, 68060 or Emu68, with FPU. Slow processors will not reach full speed.
-- AmigaOS 3.0 or newer.
+- AmigaOS 3.1 or newer.
 - A CyberGraphX or Picasso96 screen of 320x240 or more. Without one it uses an AGA screen in 256 colours, slower and
   with coarser colours.
-- `ahi.device` for sound (optional). It plays through AHI's default unit, set in AHI prefs.
+- `ahi.device` for sound (optional). It plays through AHI unit 0; the AHI preferences
+  say which sound card and mode that is. `UNIT` picks another.
 - Your own OutRunners ROM set (MAME's `orunners`), and a PC with Python 3.10 or newer to extract its data once.
 
 ## Installing
@@ -38,6 +39,15 @@ To try the machine first, without any game data: `OutRunners TEST`. It shows a m
 ends it. It then prints how long a picture takes. The game draws up to 60 a second, so aim for less than about 16 ms
 for drawing, screen and sound together, less what the game's own code needs. A slower machine leaves out pictures.
 
+## The screen
+
+At the start a requester asks for the screen mode, and offers the last one chosen (kept in `orunners.screenmode`); Cancel
+leaves. The picture is enlarged to fill the mode at 4:3, the shape of the arcade's monitor, so a wide mode has borders at
+the sides. In a mode that is hardly larger than the picture, such as 320x240, it is shown as it is. On chipset (AGA)
+modes it grows by whole numbers.
+
+16-bit modes are the quickest, and a larger picture takes longer to copy.
+
 ## Options
 
 | Option | |
@@ -45,9 +55,12 @@ for drawing, screen and sound together, less what the game's own code needs. A s
 | `ASSETS folder` | where the data is (default: `assets`, next to the program) |
 | `BOTH` | both players' screens side by side (needs a screen 640 wide, and twice the drawing) |
 | `RIGHT` | start with the right-hand screen |
-| `MODE id` | use this screen mode, for example `MODE 0x50001000` |
-| `SIZE n` | a graphics card screen at least n wide, for example `SIZE 640`, which doubles the picture |
+| `MODE id` | use this screen mode, for example `MODE 0x50001000`, and do not ask |
+| `AUTO` | pick a screen mode (the smallest that fits) and do not ask |
+| `SIZE n` | pick a graphics card mode at least n wide and do not ask |
+| `INTEGER` | enlarge the picture by whole numbers only: even pixels, larger borders |
 | `ARGB` | hand the pictures to the graphics library instead of writing to the card's memory: slower, for when the screen stays black |
+| `UNIT n` | AHI unit 0 to 3 (default 0) |
 | `NOSOUND` | no sound |
 | `FPS` | show the speed (also F3) |
 | `TEST` | the test scene |
@@ -93,6 +106,7 @@ It needs Docker and git; `test` needs gcc and make instead of Docker. The game's
 - The game with its data in FS-UAE (68040, AROS's ROM, RTG): loading, the attract mode, coin, start, and driving into the
   first stage, with the keyboard and with a CD32 pad. On AGA only that it loads, and `TEST`.
 - `TEST` on RTG 320x240 and 640x480, direct and `ARGB`, and on AGA.
+- The screen mode requester, and scaling on 640x480, 800x600, 1280x720 and AGA 640x512.
 - AHI took the sound, but nobody has listened to it there.
 
 **Not tested:** a whole race to a goal, two players, and that the saved settings come back.
