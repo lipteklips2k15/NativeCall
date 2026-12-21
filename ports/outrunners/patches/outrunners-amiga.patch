@@ -1,0 +1,100 @@
+diff --git a/runtime/include/video/layer.h b/runtime/include/video/layer.h
+index 720d397..8accf1b 100644
+--- a/runtime/include/video/layer.h
++++ b/runtime/include/video/layer.h
+@@ -23,10 +23,13 @@
+ 
+ /* The layer's memories, laid out as the board's video RAM and sprite RAM are (16-bit words, each in the order
+    s32/byte_order.h keeps), so that the game's structures lie over them as they did over the board's */
++#ifndef VIDEO_LAYER_ALIGNMENT    /* (AmigaOS's object files align to 8 at most) */
++#define VIDEO_LAYER_ALIGNMENT 16
++#endif
+ struct video_layer
+ {
+-	_Alignas(16) uint8_t video_ram[S32_VIDEO_RAM_SIZE];
+-	_Alignas(16) uint8_t sprite_ram[S32_SPRITE_RAM_SIZE];
++	_Alignas(VIDEO_LAYER_ALIGNMENT) uint8_t video_ram[S32_VIDEO_RAM_SIZE];
++	_Alignas(VIDEO_LAYER_ALIGNMENT) uint8_t sprite_ram[S32_SPRITE_RAM_SIZE];
+ };
+ 
+ extern struct video_layer video_layer;
+diff --git a/runtime/src/assets_media.c b/runtime/src/assets_media.c
+index 9bd3b83..8b9fe98 100644
+--- a/runtime/src/assets_media.c
++++ b/runtime/src/assets_media.c
+@@ -227,6 +227,17 @@ static uint32_t sprite_word(uint32_t place)
+ 	return block < sprite_block_count ? sprite_blocks[block].words[place - sprite_blocks[block].first] : 0xffffffffu;
+ }
+ 
++/* (the Amiga port's renderer reads a sprite's words where they lie, not one call each) */
++const uint32_t *assets_sprite_words(uint32_t place, uint32_t *count)
++{
++	const size_t block = block_of(place);
++
++	if (block >= sprite_block_count)
++		return NULL;
++	*count = sprite_blocks[block].count - (place - sprite_blocks[block].first);
++	return &sprite_blocks[block].words[place - sprite_blocks[block].first];
++}
++
+ /* The pieces of the sheet 'name' (its JSON) added to 'pieces' */
+ static int sheet_pieces(const char *folder, const char *name, int sheet, sprite_piece **pieces, size_t *count,
+ 	size_t *room)
+diff --git a/runtime/src/sampler.c b/runtime/src/sampler.c
+index 22d53b8..b6b9244 100644
+--- a/runtime/src/sampler.c
++++ b/runtime/src/sampler.c
+@@ -359,14 +359,23 @@ static int32_t clamp(int32_t value)
+ 
+ void sampler_render(int32_t *samples, size_t count)
+ {
+-	for (; count; count--, samples += 2)
++	/* (a voice at a time over the whole run, not every voice for each sample: the silent ones cost nothing) */
++	for (size_t at = 0; at < count * 2; at++)
++		samples[at] = 0;
++	for (unsigned number = 0; number < SAMPLER_VOICES; number++)
+ 	{
+-		int32_t sides[3] = { 0, 0, 0 };
+-
+-		for (unsigned number = 0; number < SAMPLER_VOICES; number++)
+-			if (voices[number].playing && voices[number].sample)
+-				sides[voices[number].side] += voice_next(&voices[number]);
+-		samples[0] = clamp(sides[SAMPLER_LEFT]);
+-		samples[1] = clamp(sides[SAMPLER_RIGHT]);
++		voice *const of = &voices[number];
++		int32_t *out = &samples[of->side == SAMPLER_RIGHT];
++
++		if (!of->sample)
++			continue;
++		if (of->side == SAMPLER_NO_SIDE)
++			for (size_t left = count; left && of->playing; left--)
++				voice_next(of);
++		else
++			for (size_t left = count; left && of->playing; left--, out += 2)
++				*out += voice_next(of);
+ 	}
++	for (size_t at = 0; at < count * 2; at++)
++		samples[at] = clamp(samples[at]);
+ }
+diff --git a/runtime/src/sound_layer.c b/runtime/src/sound_layer.c
+index 86b717d..3a5e347 100644
+--- a/runtime/src/sound_layer.c
++++ b/runtime/src/sound_layer.c
+@@ -325,10 +325,17 @@ void sound_end_frame(uint64_t time)
+ 	}
+ 	for (size_t index = 0; index < count * 2; index++)
+ 	{
++#ifdef ORUNNERS_AMIGA
++		/* (the sampler keeps within 16 bits, so the volume cannot take it out of them; the hash is the tests') */
++		output.mix[index] = (int16_t)(output.samples[index] * (int32_t)(VOLUME * 65536) / 65536);
++		(void)clamp16;
++	}
++#else
+ 		output.mix[index] = clamp16(VOLUME * output.samples[index]);
+ 		for (int shift = 0; shift < 32; shift += 8)    /* (low byte first, on a processor of either order) */
+ 			hash = (hash ^ (uint8_t)((uint32_t)output.samples[index] >> shift)) * 0x100000001b3ull;
+ 	}
++#endif
+ 	output.mix_count = count;
+ 	output.hash = hash;
+ 	for (size_t index = count * 2; index < output.count * 2; index++)

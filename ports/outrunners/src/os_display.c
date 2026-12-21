@@ -1,0 +1,388 @@
+/* os_display.c - the screen (RTG, or 256 colours through graphics.library) and the controls */
+#include <exec/types.h>
+#include <exec/memory.h>
+#include <intuition/intuition.h>
+#include <intuition/screens.h>
+#include <graphics/displayinfo.h>
+#include <graphics/modeid.h>
+#include <libraries/lowlevel.h>
+#include <devices/inputevent.h>
+#include <dos/dos.h>
+#include <cybergraphx/cybergraphics.h>
+#include <proto/exec.h>
+#include <proto/intuition.h>
+#include <proto/graphics.h>
+#include <proto/cybergraphics.h>
+#include <proto/lowlevel.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "os.h"
+
+#ifndef RECTFMT_RAW
+#define RECTFMT_RAW 5                   /* (newer than this toolchain's header) */
+#endif
+
+#define VIEW_WIDTH  320
+#define VIEW_HEIGHT 224
+
+extern struct IntuitionBase *IntuitionBase;
+extern struct GfxBase *GfxBase;
+extern struct Library *CyberGfxBase;
+extern struct Library *LowLevelBase;
+
+static struct Screen *screen;
+static struct Window *window;
+static UWORD *no_pointer;
+static UBYTE *doubled;                  /* a picture at twice its size, when the mode is twice as large */
+static int scale = 1;
+static uint32_t pixels[32768];
+static struct os_display display = { 0, pixels, 0, 0, "" };
+
+uint8_t os_keys[128];
+static uint8_t pressed[128];
+
+/* ---- the pixel formats ---- */
+
+static int bytes_of(LONG format)
+{
+    switch (format)
+    {
+        case PIXFMT_LUT8:
+            return 1;
+        case PIXFMT_RGB15: case PIXFMT_BGR15: case PIXFMT_RGB15PC: case PIXFMT_BGR15PC:
+        case PIXFMT_RGB16: case PIXFMT_BGR16: case PIXFMT_RGB16PC: case PIXFMT_BGR16PC:
+            return 2;
+        case PIXFMT_ARGB32: case PIXFMT_BGRA32: case PIXFMT_RGBA32:
+            return 4;
+    }
+    return 0;                           /* (24 bits without padding: not worth a renderer of its own) */
+}
+
+static ULONG swapped(ULONG value)
+{
+    return (value & 0xff) << 8 | (value >> 8 & 0xff);
+}
+
+/* The board's colours are 5 bits each, red lowest */
+static ULONG pixel_of(LONG format, ULONG red, ULONG green, ULONG blue)
+{
+    const ULONG green6 = green << 1 | green >> 4;
+    const ULONG red8 = red << 3 | red >> 2, green8 = green << 3 | green >> 2, blue8 = blue << 3 | blue >> 2;
+
+    switch (format)
+    {
+        case PIXFMT_RGB15:   return red << 10 | green << 5 | blue;
+        case PIXFMT_BGR15:   return blue << 10 | green << 5 | red;
+        case PIXFMT_RGB15PC: return swapped(red << 10 | green << 5 | blue);
+        case PIXFMT_BGR15PC: return swapped(blue << 10 | green << 5 | red);
+        case PIXFMT_RGB16:   return red << 11 | green6 << 5 | blue;
+        case PIXFMT_BGR16:   return blue << 11 | green6 << 5 | red;
+        case PIXFMT_RGB16PC: return swapped(red << 11 | green6 << 5 | blue);
+        case PIXFMT_BGR16PC: return swapped(blue << 11 | green6 << 5 | red);
+        case PIXFMT_ARGB32:  return red8 << 16 | green8 << 8 | blue8;
+        case PIXFMT_BGRA32:  return blue8 << 24 | green8 << 16 | red8 << 8;
+        case PIXFMT_RGBA32:  return red8 << 24 | green8 << 16 | blue8 << 8;
+        default:             return (red >> 2) << 5 | (green >> 2) << 2 | blue >> 3;    /* 3-3-2 */
+    }
+}
+
+static void load_palette(void)
+{
+    static ULONG table[1 + 256 * 3 + 1];
+    ULONG *out = table;
+    ULONG pen;
+
+    *out++ = 256UL << 16;
+    for (pen = 0; pen < 256; pen++)
+    {
+        *out++ = ((pen >> 5) * 255 / 7) * 0x01010101UL;
+        *out++ = ((pen >> 2 & 7) * 255 / 7) * 0x01010101UL;
+        *out++ = ((pen & 3) * 255 / 3) * 0x01010101UL;
+    }
+    *out = 0;
+    LoadRGB32(&screen->ViewPort, table);
+}
+
+/* ---- the screen ---- */
+
+static BOOL is_rtg(ULONG mode)
+{
+    return CyberGfxBase && IsCyberModeID(mode);
+}
+
+static BOOL mode_size(ULONG mode, LONG *width, LONG *height)
+{
+    struct DimensionInfo size;
+
+    if (is_rtg(mode))
+    {
+        *width = GetCyberIDAttr(CYBRIDATTR_WIDTH, mode);
+        *height = GetCyberIDAttr(CYBRIDATTR_HEIGHT, mode);
+        return *width > 0 && *height > 0;
+    }
+    if (GetDisplayInfoData(NULL, (UBYTE *)&size, sizeof(size), DTAG_DIMS, mode) == 0 || size.MaxDepth < 8)
+        return FALSE;
+    *width = size.Nominal.MaxX - size.Nominal.MinX + 1;
+    *height = size.Nominal.MaxY - size.Nominal.MinY + 1;
+    /* (NTSC shows 200 lines, and the picture's 224 with overscan) */
+    if (*height < VIEW_HEIGHT && size.MaxOScan.MaxY - size.MaxOScan.MinY + 1 >= VIEW_HEIGHT)
+        *height = VIEW_HEIGHT;
+    return TRUE;
+}
+
+static BOOL try_mode(ULONG mode, int views)
+{
+    LONG width, height, format = PIXFMT_LUT8, depth = 8;
+
+    if (mode == INVALID_ID || !mode_size(mode, &width, &height)
+        || width < views * VIEW_WIDTH || height < VIEW_HEIGHT)
+        return FALSE;
+    if (is_rtg(mode))
+    {
+        depth = GetCyberIDAttr(CYBRIDATTR_DEPTH, mode);
+        if (!bytes_of(GetCyberIDAttr(CYBRIDATTR_PIXFMT, mode)))
+            return FALSE;
+    }
+    screen = OpenScreenTags(NULL, SA_DisplayID, mode, SA_Width, width, SA_Height, height, SA_Depth, depth,
+                            SA_ColorMapEntries, 256, SA_Overscan, OSCAN_STANDARD, SA_Quiet, TRUE,
+                            SA_ShowTitle, FALSE, SA_Type, CUSTOMSCREEN,
+                            SA_Title, (ULONG)"OutRunners", TAG_END);
+    if (!screen)
+        return FALSE;
+    /* (what the bitmap really is: an RTG screen of 256 colours may keep larger pixels) */
+    if (CyberGfxBase && GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_ISCYBERGFX))
+        format = GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_PIXFMT);
+    if (format == -1 && !is_rtg(mode))  /* (AROS: planar, and still "a CyberGraphX bitmap") */
+        format = PIXFMT_LUT8;
+    display.pixel_bytes = bytes_of(format);
+    if (!display.pixel_bytes)
+    {
+        CloseScreen(screen);
+        screen = NULL;
+        return FALSE;
+    }
+    display.width = width;
+    display.height = height;
+    scale = width >= 2 * views * VIEW_WIDTH && height >= 2 * VIEW_HEIGHT ? 2 : 1;
+    sprintf(display.text, "mode 0x%08lx, %ldx%ld, %d bits, %s%s", (unsigned long)mode, (long)width, (long)height,
+            display.pixel_bytes * 8, is_rtg(mode) ? "RTG" : "native chipset", scale == 2 ? ", doubled" : "");
+    for (ULONG colour = 0; colour < 32768; colour++)
+        pixels[colour] = pixel_of(format, colour & 31, colour >> 5 & 31, colour >> 10 & 31);
+    return TRUE;
+}
+
+/* The smallest RTG mode that holds the pictures: 16 bits a pixel first (the least to copy), then 32 */
+static BOOL pick_rtg(int views)
+{
+    static const UBYTE depths[] = { 16, 15, 32, 24 };
+    static const UWORD sizes[][2] = { { 320, 240 }, { 640, 480 }, { 800, 600 }, { 1280, 720 } };
+
+    if (!CyberGfxBase)
+        return FALSE;
+    for (int size = views - 1; size < 4; size++)
+        for (int depth = 0; depth < 4; depth++)
+        {
+            const ULONG mode = BestCModeIDTags(CYBRBIDTG_NominalWidth, sizes[size][0],
+                                               CYBRBIDTG_NominalHeight, sizes[size][1],
+                                               CYBRBIDTG_Depth, depths[depth], TAG_END);
+
+            if (mode != INVALID_ID && is_rtg(mode) && try_mode(mode, views))
+                return TRUE;
+        }
+    return FALSE;
+}
+
+static BOOL pick_native(int views)
+{
+    static const ULONG monitors[] = { PAL_MONITOR_ID, DEFAULT_MONITOR_ID, NTSC_MONITOR_ID };
+    const ULONG key = views == 2 ? HIRES_KEY : LORES_KEY;
+
+    for (int monitor = 0; monitor < 3; monitor++)
+        if (ModeNotAvailable(monitors[monitor] | key) == 0 && try_mode(monitors[monitor] | key, views))
+            return TRUE;
+    return try_mode(BestModeID(BIDTAG_NominalWidth, views * VIEW_WIDTH, BIDTAG_NominalHeight, 256,
+                               BIDTAG_Depth, 8, TAG_END), views);
+}
+
+const struct os_display *os_display_open(int views, uint32_t mode_id)
+{
+    os_display_close();
+    if (!(mode_id ? try_mode(mode_id, views) : pick_rtg(views) || pick_native(views)))
+        return NULL;
+    window = OpenWindowTags(NULL, WA_CustomScreen, (ULONG)screen, WA_Left, 0, WA_Top, 0,
+                            WA_Width, screen->Width, WA_Height, screen->Height, WA_Backdrop, TRUE,
+                            WA_Borderless, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE, WA_NoCareRefresh, TRUE,
+                            WA_IDCMP, IDCMP_RAWKEY | IDCMP_INACTIVEWINDOW, TAG_END);
+    if (scale == 2)
+        doubled = AllocVec(4UL * 416 * VIEW_HEIGHT * display.pixel_bytes, MEMF_ANY);
+    if (!window || (scale == 2 && !doubled))
+    {
+        os_display_close();
+        return NULL;
+    }
+    if ((no_pointer = AllocVec(16, MEMF_CHIP | MEMF_CLEAR)))
+        SetPointer(window, no_pointer, 1, 16, 0, 0);
+    load_palette();                     /* (pen 0 black, 255 white, on a screen of any depth) */
+    os_display_clear();
+    return &display;
+}
+
+void os_display_close(void)
+{
+    if (window)
+    {
+        if (no_pointer)
+            ClearPointer(window);
+        CloseWindow(window);
+    }
+    window = NULL;
+    if (screen)
+        CloseScreen(screen);
+    screen = NULL;
+    FreeVec(no_pointer);
+    no_pointer = NULL;
+    FreeVec(doubled);
+    doubled = NULL;
+    memset(os_keys, 0, sizeof(os_keys));
+}
+
+void os_display_clear(void)
+{
+    if (window)
+        SetRast(window->RPort, 0);
+}
+
+static void double_picture(const UBYTE *from, int pitch, int width, int height)
+{
+    const ULONG row_bytes = (ULONG)width * 2 * display.pixel_bytes;
+    UBYTE *to = doubled;
+
+    for (int y = 0; y < height; y++, from += pitch, to += 2 * row_bytes)
+    {
+        if (display.pixel_bytes == 2)
+        {
+            const UWORD *in = (const UWORD *)from;
+            ULONG *out = (ULONG *)to;
+
+            for (int x = 0; x < width; x++)
+            {
+                const ULONG pixel = in[x];
+
+                out[x] = pixel << 16 | pixel;
+            }
+        }
+        else if (display.pixel_bytes == 4)
+        {
+            const ULONG *in = (const ULONG *)from;
+            ULONG *out = (ULONG *)to;
+
+            for (int x = 0; x < width; x++, out += 2)
+                out[0] = out[1] = in[x];
+        }
+        else
+            for (int x = 0; x < width; x++)
+                to[2 * x] = to[2 * x + 1] = from[x];
+        CopyMem(to, to + row_bytes, row_bytes);
+    }
+}
+
+void os_display_show(int view, int views, const void *picture, int pitch, int width, int height)
+{
+    const int room = display.width / views / scale;
+    const UBYTE *from = picture;
+    int left, top;
+
+    if (!window)
+        return;
+    if (width > room)                   /* (the board's wide mode, 416 pixels: its middle) */
+    {
+        from += (width - room) / 2 * display.pixel_bytes;
+        width = room;
+    }
+    left = display.width / 2 - views * width * scale / 2 + view * width * scale;
+    top = (display.height - height * scale) / 2;
+    if (scale == 2)
+    {
+        double_picture(from, pitch, width, height);
+        from = doubled;
+        width *= 2;
+        height *= 2;
+        pitch = width * display.pixel_bytes;
+    }
+    if (CyberGfxBase && GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_ISCYBERGFX))
+        WritePixelArray((APTR)from, 0, 0, pitch, window->RPort, left, top, width, height, RECTFMT_RAW);
+    else
+        WriteChunkyPixels(window->RPort, left, top, left + width - 1, top + height - 1, (UBYTE *)from, pitch);
+}
+
+void os_display_text(const char *text)
+{
+    struct RastPort *port;
+
+    if (!window)
+        return;
+    port = window->RPort;
+    SetAPen(port, 0);
+    RectFill(port, 0, display.height - port->TxHeight, display.width - 1, display.height - 1);
+    if (!text)
+        return;
+    SetAPen(port, 255);
+    SetDrMd(port, JAM1);
+    Move(port, 4, display.height - port->TxHeight + port->TxBaseline);
+    Text(port, (STRPTR)text, strlen(text));
+}
+
+/* ---- the controls ---- */
+
+int os_poll_events(void)
+{
+    struct IntuiMessage *message;
+
+    while (window && (message = (struct IntuiMessage *)GetMsg(window->UserPort)))
+    {
+        const ULONG class = message->Class;
+        const UWORD code = message->Code, qualifier = message->Qualifier;
+
+        ReplyMsg((struct Message *)message);
+        if (class == IDCMP_INACTIVEWINDOW)
+            memset(os_keys, 0, sizeof(os_keys));    /* (their releases will go to another window) */
+        else if (class == IDCMP_RAWKEY && !(qualifier & IEQUALIFIER_REPEAT))
+        {
+            os_keys[code & 127] = !(code & IECODE_UP_PREFIX);
+            if (!(code & IECODE_UP_PREFIX))
+                pressed[code & 127] = 1;
+        }
+    }
+    return !(SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C);
+}
+
+int os_key_pressed(int code)
+{
+    const int was = pressed[code];
+
+    pressed[code] = 0;
+    return was;
+}
+
+uint32_t os_pad(int port)
+{
+    static const struct { ULONG bit; uint32_t pad; } buttons[] = {
+        { JPF_BUTTON_RED, PAD_RED }, { JPF_BUTTON_BLUE, PAD_BLUE }, { JPF_BUTTON_YELLOW, PAD_YELLOW },
+        { JPF_BUTTON_GREEN, PAD_GREEN }, { JPF_BUTTON_FORWARD, PAD_FORWARD },
+        { JPF_BUTTON_REVERSE, PAD_REVERSE }, { JPF_BUTTON_PLAY, PAD_PLAY },
+        { JPF_JOY_LEFT, PAD_LEFT }, { JPF_JOY_RIGHT, PAD_RIGHT }, { JPF_JOY_UP, PAD_UP }, { JPF_JOY_DOWN, PAD_DOWN }
+    };
+    uint32_t held = 0;
+    ULONG state;
+
+    if (!LowLevelBase)
+        return 0;
+    state = ReadJoyPort(port);
+    if ((state & JP_TYPE_MASK) != JP_TYPE_GAMECTLR && (state & JP_TYPE_MASK) != JP_TYPE_JOYSTK)
+        return 0;
+    for (unsigned index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++)
+        if (state & buttons[index].bit)
+            held |= buttons[index].pad;
+    return held;
+}
