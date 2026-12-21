@@ -89,14 +89,14 @@ int os_open(void)
 
 int os_arguments(struct os_arguments *arguments)
 {
-    enum { ASSETS, BOTH, RIGHT, MODE, NOSOUND, FPS, TEST, SECONDS, COUNT };
+    enum { ASSETS, BOTH, RIGHT, MODE, NOSOUND, FPS, TEST, SECONDS, SIZE, ARGB, COUNT };
     LONG values[COUNT] = { 0 };
     struct RDArgs *read;
 
     memset(arguments, 0, sizeof(*arguments));
     if (!((struct Process *)FindTask(NULL))->pr_CLI)
         return 1;
-    read = ReadArgs((STRPTR)"ASSETS/K,BOTH/S,RIGHT/S,MODE/K,NOSOUND/S,FPS/S,TEST/S,SECONDS/K/N", values, NULL);
+    read = ReadArgs((STRPTR)"ASSETS/K,BOTH/S,RIGHT/S,MODE/K,NOSOUND/S,FPS/S,TEST/S,SECONDS/K/N,SIZE/K/N,ARGB/S", values, NULL);
     if (!read)
     {
         PrintFault(IoErr(), (STRPTR)"OutRunners");
@@ -110,6 +110,8 @@ int os_arguments(struct os_arguments *arguments)
     arguments->no_sound = values[NOSOUND] != 0;
     arguments->fps = values[FPS] != 0;
     arguments->test = values[TEST] != 0;
+    arguments->argb = values[ARGB] != 0;
+    arguments->size = values[SIZE] ? *(const ULONG *)values[SIZE] : 0;
     arguments->seconds = values[SECONDS] ? *(const ULONG *)values[SECONDS] : 0;
     FreeArgs(read);
     return 1;

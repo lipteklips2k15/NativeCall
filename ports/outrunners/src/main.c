@@ -376,7 +376,7 @@ static bool load_game(void)
 
 static bool open_display(void)
 {
-    display = os_display_open(arguments.both ? 2 : 1, arguments.mode);
+    display = os_display_open(arguments.both ? 2 : 1, arguments.mode, arguments.size, arguments.argb);
     if (!display)
     {
         os_message(arguments.mode ? "That screen mode cannot be used." : "No screen mode fits the game.");
@@ -408,6 +408,8 @@ static void play(void)
     program_frame_done = on_frame_done;
     next_frame = os_us();
     second_start = os_ms();
+    if (arguments.seconds)
+        arguments.seconds += os_ms() / 1000;    /* (of play, not of loading) */
     program_run();
     save_eeprom();
     save_backup_ram();

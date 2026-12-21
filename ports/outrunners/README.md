@@ -4,8 +4,8 @@ A port of [outrunners-decomp](https://github.com/cheviman/outrunners-decomp), Se
 Sega's 1992 arcade game *OutRunners*, to 68k Amigas. It is meant for an Emu68/PiStorm machine with a graphics card
 driver and AHI, and is plain 68k code: it does not need NativeCall.
 
-**Status: the program runs, but the game itself has not been played on it yet.** The game's data comes from the arcade
-ROMs, which are not here and were not available for testing. See [What has been tested](#what-has-been-tested).
+**Status: the game plays in an emulator** (see [What has been tested](#what-has-been-tested)); on real hardware it is
+still being tried out.
 
 ## What you need
 
@@ -46,10 +46,12 @@ for drawing, screen and sound together, less what the game's own code needs. A s
 | `BOTH` | both players' screens side by side (needs a screen 640 wide, and twice the drawing) |
 | `RIGHT` | start with the right-hand screen |
 | `MODE id` | use this screen mode, for example `MODE 0x50001000` |
+| `SIZE n` | a graphics card screen at least n wide, for example `SIZE 640`, which doubles the picture |
+| `ARGB` | hand the pictures to the graphics library instead of writing to the card's memory: slower, for when the screen stays black |
 | `NOSOUND` | no sound |
 | `FPS` | show the speed (also F3) |
 | `TEST` | the test scene |
-| `SECONDS n` | stop after n seconds |
+| `SECONDS n` | stop after n seconds of play |
 
 ## Controls
 
@@ -88,11 +90,12 @@ It needs Docker and git; `test` needs gcc and make instead of Docker. The game's
 - The new renderer against the game's own: random boards, every pixel compared, on a PC and as 68k code in an
   emulated 68040. No differences.
 - The changed sampler against the original, on a PC: no differences.
-- `TEST` in FS-UAE with AROS's ROM: RTG 320x240 and 640x480 in 16 bits, and AGA, one screen and both; the Escape key;
-  and AHI, which took the sound, but nobody has listened to it.
+- The game with its data in FS-UAE (68040, AROS's ROM, RTG): loading, the attract mode, coin, start, and driving into the
+  first stage, with the keyboard and with a CD32 pad. On AGA only that it loads, and `TEST`.
+- `TEST` on RTG 320x240 and 640x480, direct and `ARGB`, and on AGA.
+- AHI took the sound, but nobody has listened to it there.
 
-**Not tested:** the game with its data (loading, playing, sound, saving, speed), joypads, AmigaOS's own ROM, Picasso96
-or CyberGraphX themselves, and any real Amiga or PiStorm.
+**Not tested:** a whole race to a goal, two players, and that the saved settings come back.
 
 ## Licenses
 

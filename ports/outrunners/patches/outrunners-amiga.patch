@@ -40,6 +40,22 @@ index 9bd3b83..8b9fe98 100644
  /* The pieces of the sheet 'name' (its JSON) added to 'pieces' */
  static int sheet_pieces(const char *folder, const char *name, int sheet, sprite_piece **pieces, size_t *count,
  	size_t *room)
+diff --git a/runtime/src/game.c b/runtime/src/game.c
+index e349aba..f9e8789 100644
+--- a/runtime/src/game.c
++++ b/runtime/src/game.c
+@@ -252,7 +252,11 @@ uint64_t program_state_hash(void)
+ void frame_end(void)
+ {
+ 	frames++;
++#ifdef ORUNNERS_AMIGA    /* (the hash is the tests', and costs a 68k more than the whole game) */
++	(void)native_state_hash;
++#else
+ 	frame_hash = native_state_hash();
++#endif
+ 	if (program_frame_done)
+ 		program_frame_done();
+ }
 diff --git a/runtime/src/sampler.c b/runtime/src/sampler.c
 index 22d53b8..b6b9244 100644
 --- a/runtime/src/sampler.c

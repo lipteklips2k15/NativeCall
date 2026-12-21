@@ -17,6 +17,7 @@
 #define RING_FRAMES   16384UL           /* a power of two */
 #define BUFFER_FRAMES 1024UL
 #define FRAME_BYTES   4UL
+#define CUSHION       2048UL            /* what must wait before it plays (again) */
 
 static ULONG ring[RING_FRAMES];         /* a stereo sample in each */
 static volatile ULONG ring_in, ring_out;    /* one writer each: the game, the process */
@@ -24,6 +25,7 @@ static volatile BOOL stop;
 static volatile LONG started;           /* 0 not yet, 1 playing, -1 failed */
 static volatile BOOL finished;
 static volatile ULONG gaps;
+static volatile BOOL flowing;
 static ULONG sound_rate;
 static struct Task *parent;
 static BYTE parent_signal = -1;
@@ -33,6 +35,11 @@ static void fill(ULONG *buffer)
 {
     ULONG out = ring_out, count = ring_in - out, frame;
 
+    /* after a gap one silence, not a row of stutters: it goes on once there is something in hand */
+    if (count >= CUSHION)
+        flowing = TRUE;
+    if (!flowing)
+        count = 0;
     if (count > BUFFER_FRAMES)
         count = BUFFER_FRAMES;
     for (frame = 0; frame < count; frame++)
@@ -41,6 +48,7 @@ static void fill(ULONG *buffer)
     {
         memset(&buffer[count], 0, (BUFFER_FRAMES - count) * FRAME_BYTES);
         gaps++;
+        flowing = FALSE;
     }
     ring_out = out + count;
 }
@@ -116,6 +124,7 @@ int os_sound_open(uint32_t rate)
     finished = FALSE;
     started = 0;
     ring_in = ring_out = 0;
+    flowing = FALSE;
     if (!CreateNewProcTags(NP_Entry, (ULONG)sound_process, NP_Name, (ULONG)"OutRunners sound",
                            NP_Priority, 5, NP_StackSize, 8192, TAG_END))
         return 0;

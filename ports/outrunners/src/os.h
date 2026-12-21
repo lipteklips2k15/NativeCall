@@ -17,8 +17,8 @@ int os_open(void);                  /* libraries and timer; 0 when one is missin
 struct os_arguments
 {
     char assets[256];               /* the folder, "" for PROGDIR:assets */
-    int both, right, no_sound, fps, test;
-    uint32_t mode, seconds;
+    int both, right, no_sound, fps, test, argb;
+    uint32_t mode, size, seconds;
 };
 int os_arguments(struct os_arguments *arguments);   /* the Shell's; none from Workbench. 0: wrong, said */
 void os_close(void);                /* everything below too; safe to call twice */
@@ -32,11 +32,12 @@ struct os_display
     int pixel_bytes;                /* 1, 2 or 4 */
     const uint32_t *pixels;         /* the screen's pixel for each of the 32768 RGB555 colours */
     int width, height;
-    char text[96];                  /* what was opened */
+    char text[128];                 /* what was opened */
 };
 
-/* A screen for 'views' pictures of 320x224 side by side; mode_id 0 picks one. NULL: no mode fits */
-const struct os_display *os_display_open(int views, uint32_t mode_id);
+/* A screen for 'views' pictures of 320x224 side by side; mode_id 0 picks one, at least 'size' wide. 'argb': the
+   pictures go through the graphics library's own conversion. NULL: no mode fits */
+const struct os_display *os_display_open(int views, uint32_t mode_id, uint32_t size, int argb);
 void os_display_close(void);
 /* picture 'view' (0-1) of 'views': width x height pixels, pitch in bytes */
 void os_display_show(int view, int views, const void *pixels, int pitch, int width, int height);

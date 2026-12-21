@@ -19,10 +19,6 @@
 
 #include "os.h"
 
-#ifndef RECTFMT_RAW
-#define RECTFMT_RAW 5                   /* (newer than this toolchain's header) */
-#endif
-
 #define VIEW_WIDTH  320
 #define VIEW_HEIGHT 224
 
@@ -36,6 +32,9 @@ static struct Window *window;
 static UWORD *no_pointer;
 static UBYTE *doubled;                  /* a picture at twice its size, when the mode is twice as large */
 static int scale = 1;
+static enum { TO_MEMORY, TO_ARGB, TO_CHUNKY } way;    /* how a picture gets to the screen */
+static BOOL force_argb;
+static ULONG least_width;
 static uint32_t pixels[32768];
 static struct os_display display = { 0, pixels, 0, 0, "" };
 
@@ -131,9 +130,53 @@ static BOOL mode_size(ULONG mode, LONG *width, LONG *height)
     return TRUE;
 }
 
+/* The screen's memory, to write its pixels as they are. NULL: the driver does not give it */
+static UBYTE *lock_screen(APTR *lock, ULONG *row_bytes, LONG *format)
+{
+    ULONG base = 0, bytes = 0, pixel_format = ~0UL;
+
+    *lock = LockBitMapTags(screen->RastPort.BitMap, LBMI_BASEADDRESS, (ULONG)&base, LBMI_BYTESPERROW, (ULONG)&bytes,
+                           LBMI_PIXFMT, (ULONG)&pixel_format, TAG_END);
+    if (*lock && (!base || !bytes))
+    {
+        UnLockBitMap(*lock);
+        *lock = NULL;
+    }
+    *row_bytes = bytes;
+    *format = pixel_format;
+    return *lock ? (UBYTE *)base : NULL;
+}
+
+/* Fills in 'way' and gives the format of the pixels to make */
+static LONG choose_way(ULONG mode)
+{
+    APTR lock;
+    ULONG row_bytes;
+    LONG format;
+
+    way = TO_CHUNKY;
+    if (!CyberGfxBase || !GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_ISCYBERGFX)
+        || (!is_rtg(mode) && !bytes_of(GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_PIXFMT))))
+        return PIXFMT_LUT8;             /* (AROS calls planar bitmaps CyberGraphX's too, of no format) */
+    if (!force_argb && lock_screen(&lock, &row_bytes, &format))
+    {
+        UnLockBitMap(lock);
+        if (bytes_of(format))
+        {
+            way = TO_MEMORY;
+            return format;
+        }
+    }
+    if (GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_PIXFMT) == PIXFMT_LUT8)
+        return PIXFMT_LUT8;
+    way = TO_ARGB;
+    return PIXFMT_ARGB32;
+}
+
 static BOOL try_mode(ULONG mode, int views)
 {
-    LONG width, height, format = PIXFMT_LUT8, depth = 8;
+    static const char *const names[] = { "direct", "ARGB", "chunky" };
+    LONG width, height, format, depth = 8;
 
     if (mode == INVALID_ID || !mode_size(mode, &width, &height)
         || width < views * VIEW_WIDTH || height < VIEW_HEIGHT)
@@ -150,11 +193,7 @@ static BOOL try_mode(ULONG mode, int views)
                             SA_Title, (ULONG)"OutRunners", TAG_END);
     if (!screen)
         return FALSE;
-    /* (what the bitmap really is: an RTG screen of 256 colours may keep larger pixels) */
-    if (CyberGfxBase && GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_ISCYBERGFX))
-        format = GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_PIXFMT);
-    if (format == -1 && !is_rtg(mode))  /* (AROS: planar, and still "a CyberGraphX bitmap") */
-        format = PIXFMT_LUT8;
+    format = choose_way(mode);
     display.pixel_bytes = bytes_of(format);
     if (!display.pixel_bytes)
     {
@@ -165,8 +204,8 @@ static BOOL try_mode(ULONG mode, int views)
     display.width = width;
     display.height = height;
     scale = width >= 2 * views * VIEW_WIDTH && height >= 2 * VIEW_HEIGHT ? 2 : 1;
-    sprintf(display.text, "mode 0x%08lx, %ldx%ld, %d bits, %s%s", (unsigned long)mode, (long)width, (long)height,
-            display.pixel_bytes * 8, is_rtg(mode) ? "RTG" : "native chipset", scale == 2 ? ", doubled" : "");
+    sprintf(display.text, "mode 0x%08lx, %ldx%ld, %d bits, %s%s, format %ld, %s", (unsigned long)mode, (long)width, (long)height,
+            display.pixel_bytes * 8, is_rtg(mode) ? "RTG" : "native chipset", scale == 2 ? ", doubled" : "", (long)format, names[way]);
     for (ULONG colour = 0; colour < 32768; colour++)
         pixels[colour] = pixel_of(format, colour & 31, colour >> 5 & 31, colour >> 10 & 31);
     return TRUE;
@@ -187,7 +226,7 @@ static BOOL pick_rtg(int views)
                                                CYBRBIDTG_NominalHeight, sizes[size][1],
                                                CYBRBIDTG_Depth, depths[depth], TAG_END);
 
-            if (mode != INVALID_ID && is_rtg(mode) && try_mode(mode, views))
+            if (sizes[size][0] >= least_width && mode != INVALID_ID && is_rtg(mode) && try_mode(mode, views))
                 return TRUE;
         }
     return FALSE;
@@ -205,8 +244,10 @@ static BOOL pick_native(int views)
                                BIDTAG_Depth, 8, TAG_END), views);
 }
 
-const struct os_display *os_display_open(int views, uint32_t mode_id)
+const struct os_display *os_display_open(int views, uint32_t mode_id, uint32_t size, int argb)
 {
+    force_argb = argb;
+    least_width = size;
     os_display_close();
     if (!(mode_id ? try_mode(mode_id, views) : pick_rtg(views) || pick_native(views)))
         return NULL;
@@ -310,8 +351,22 @@ void os_display_show(int view, int views, const void *picture, int pitch, int wi
         height *= 2;
         pitch = width * display.pixel_bytes;
     }
-    if (CyberGfxBase && GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_ISCYBERGFX))
-        WritePixelArray((APTR)from, 0, 0, pitch, window->RPort, left, top, width, height, RECTFMT_RAW);
+    if (way == TO_MEMORY)
+    {
+        APTR lock;
+        ULONG row_bytes;
+        LONG format;
+        UBYTE *to = lock_screen(&lock, &row_bytes, &format);
+
+        if (!to)
+            return;
+        to += top * row_bytes + left * display.pixel_bytes;
+        for (int row = 0; row < height; row++, from += pitch, to += row_bytes)
+            CopyMem((APTR)from, to, width * display.pixel_bytes);
+        UnLockBitMap(lock);
+    }
+    else if (way == TO_ARGB)
+        WritePixelArray((APTR)from, 0, 0, pitch, window->RPort, left, top, width, height, RECTFMT_ARGB);
     else
         WriteChunkyPixels(window->RPort, left, top, left + width - 1, top + height - 1, (UBYTE *)from, pitch);
 }
