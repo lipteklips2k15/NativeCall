@@ -93,14 +93,14 @@ int os_open(void)
 
 int os_arguments(struct os_arguments *arguments)
 {
-    enum { ASSETS, BOTH, RIGHT, MODE, NOSOUND, FPS, TEST, SECONDS, SIZE, ARGB, INTEGER, AUTO, UNIT, HOST, JOIN, PORT, COUNT };
+    enum { ASSETS, BOTH, RIGHT, MODE, NOSOUND, FPS, TEST, SECONDS, SIZE, ARGB, INTEGER, AUTO, UNIT, HOST, JOIN, PORT, CABINETS_, COUNT };
     LONG values[COUNT] = { 0 };
     struct RDArgs *read;
 
     memset(arguments, 0, sizeof(*arguments));
     if (!((struct Process *)FindTask(NULL))->pr_CLI)
         return 1;
-    read = ReadArgs((STRPTR)"ASSETS/K,BOTH/S,RIGHT/S,MODE/K,NOSOUND/S,FPS/S,TEST/S,SECONDS/K/N,SIZE/K/N,ARGB/S,INTEGER/S,AUTO/S,UNIT/K/N,HOST/S,JOIN/K,PORT/K/N", values, NULL);
+    read = ReadArgs((STRPTR)"ASSETS/K,BOTH/S,RIGHT/S,MODE/K,NOSOUND/S,FPS/S,TEST/S,SECONDS/K/N,SIZE/K/N,ARGB/S,INTEGER/S,AUTO/S,UNIT/K/N,HOST/S,JOIN/K,PORT/K/N,CABINETS/S", values, NULL);
     if (!read)
     {
         PrintFault(IoErr(), (STRPTR)"OutRunners");
@@ -111,8 +111,9 @@ int os_arguments(struct os_arguments *arguments)
     arguments->both = values[BOTH] != 0;
     arguments->right = values[RIGHT] != 0;
     arguments->host = values[HOST] != 0;
+    arguments->cabinets = values[CABINETS_] != 0;
     if (values[JOIN])
-        snprintf(arguments->join, sizeof(arguments->join), "%s", (const char *)values[JOIN]);
+        snprintf(arguments->join, sizeof(arguments->join), "%.63s", (const char *)values[JOIN]);
     arguments->port = values[PORT] ? *(const ULONG *)values[PORT] : 0;
     arguments->mode = values[MODE] ? strtoul((const char *)values[MODE], NULL, 0) : 0;
     arguments->no_sound = values[NOSOUND] != 0;

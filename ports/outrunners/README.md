@@ -64,6 +64,7 @@ modes it grows by whole numbers.
 | `UNIT n` | AHI unit 0 to 3 (default 0) |
 | `NOSOUND` | no sound |
 | `HOST` | start by waiting for a network game's other player |
+| `CABINETS` | with `HOST`: for linked cabinets, up to four Amigas |
 | `JOIN address` | start by joining the network game at that address |
 | `PORT n` | the network game's TCP port (default 4992; the same on both) |
 | `FPS` | show the speed (also F3) |
@@ -101,20 +102,33 @@ for them.) They are saved. Free play is on until you change it: the game then as
 
 ## Network game
 
-Two Amigas race each other, each with its own screen, over a local network or the internet:
+Up to four Amigas race each other, each with its own screen, over a local network or the internet:
 
-1. On the first: pause menu, *Network game*, *Host a game*. It shows its address.
-2. On the second: *Network game*, *Join a game at*, type that address, Return.
-3. Both machines start anew. Each player presses start (1 on the keyboard), the second one while the first is still
-   choosing a car.
+1. On the first: pause menu, *Network game*, then *Host for two players* or *Host linked cabinets*. It shows its address.
+2. On the others: *Network game*, *Join either at*, type that address, Return.
+3. With linked cabinets, Return on the host starts once at least one other is there; with four it starts by itself.
+4. All machines start anew. Each player presses start (1 on the keyboard), the others within ten seconds of the first.
 
-The host is the left seat, the other the right one, and both use player 1's keys or pad. The host's dip switches count.
-Either player's pause stops both. When one leaves, the other machine goes back to playing alone.
+The host's dip switches count, and any player's pause stops all. Everybody runs at the speed of the slowest Amiga. Use the
+same version on all. For play over the internet the host's router has to pass the TCP port (4992) on to the Amiga. The
+connection is not encrypted, and whoever connects is in.
 
-Both machines run the whole game and exchange only what the players do, so the speed is that of the slower Amiga, and
-steering answers a few frames later than alone: 2 on a fast network, more the longer messages take. Use the same version
-on both. For play over the internet the host's router has to pass the TCP port (4992) on to the Amiga. The connection is
-not encrypted, and whoever connects first is the other player.
+### Linked cabinets
+
+This is the arcade's own link between up to four cabinets. Each Amiga is one cabinet and drives its own cars, so
+steering answers at once; the others' cars are shown a few frames late, 4 on a fast network. A cabinet has two seats: with
+`BOTH`, two players share an Amiga, which makes up to eight in a race.
+
+When a guest leaves, the others start again without it. When the host leaves, everybody plays on alone. Nobody can
+join once the host has started. The records of the race are kept on the host.
+
+### Two players
+
+Both Amigas are one cabinet here. The host is the left seat, the other the right one, and both use player 1's keys or
+pad. When one leaves, the other machine goes back to playing alone.
+
+Both machines run the whole game and exchange only what the players do, so it needs less of the network than linked
+cabinets, but steering answers a few frames later than alone: 2 on a fast network, more the longer messages take.
 
 ## Building
 
@@ -128,7 +142,8 @@ It needs Docker and git; `test` needs gcc and make instead of Docker. The game's
 
 - `src/main.c`: the front-end (frame, controls, saved files)
 - `src/menu.c`, `src/dips.c`: the pause menu, and the settings it changes
-- `src/net.c`: the network game
+- `src/net.c`: the network game for two
+- `src/cabinets.c`: the arcade's link board, over TCP/IP
 - `src/video_fast.c`: the board's video, rewritten for a 68k
 - `src/os_*.c`: screen, keyboard and pads, AHI, timer, TCP/IP, and the game's tasks
 - `test/os_pc.c`: the same for a PC, with keys from a script and pictures into files (`make pc`)
@@ -151,8 +166,12 @@ It needs Docker and git; `test` needs gcc and make instead of Docker. The game's
   both at every frame, also over a slow, broken-up connection; pausing, leaving, nobody there, and games made to
   differ. Two emulated Amigas linked, raced and paused.
 
-**Not tested:** a whole race to a goal, two players on one Amiga, and a network game between real Amigas or over the
-internet.
+- Linked cabinets: two, three and four PC copies in one race, also with all eight seats taken; a race of two to its
+  goal; pausing, leaving, the host leaving, and a slow, broken-up connection. Three emulated Amigas linked, as far as
+  choosing the cars.
+- A whole race to its goal, on a PC, driven by `test/autopilot.c`.
+
+**Not tested:** two players on one Amiga with two pads, and network games between real Amigas or over the internet.
 
 ## Licenses
 

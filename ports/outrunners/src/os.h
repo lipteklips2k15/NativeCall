@@ -19,7 +19,7 @@ struct os_arguments
 {
     char assets[256];               /* the folder, "" for PROGDIR:assets */
     char join[64];                  /* the address of a network game's host */
-    int both, right, no_sound, fps, test, argb, integer, automatic, host;
+    int both, right, no_sound, fps, test, argb, integer, automatic, host, cabinets;
     uint32_t mode, size, seconds, unit, port;
 };
 int os_arguments(struct os_arguments *arguments);   /* the Shell's; none from Workbench. 0: wrong, said */
@@ -74,15 +74,18 @@ void os_sound_queue(const int16_t *samples, uint32_t frames, uint32_t most);
 uint32_t os_sound_gaps(void);               /* buffers that could not be filled in time */
 
 
-/* ---- os_net.c: one TCP connection ---- */
+/* ---- os_net.c: TCP, up to NET_SLOTS connections, by their slot ---- */
+#define NET_SLOTS 3
 const char *os_net_listen(int port);        /* NULL, or what is wrong */
-int os_net_accept(void);                    /* 1 once somebody has connected */
-const char *os_net_connect(const char *name, int port);     /* NULL: on its way */
-int os_net_connected(void);                 /* 1 yes, 0 not yet, -1 it failed */
-int os_net_send(const void *data, int size);        /* all of it; 0: the connection is gone */
-int os_net_receive(void *data, int size);           /* the bytes that are here; -1: the connection is gone */
-void os_net_wait(uint32_t ms);              /* until something comes, 'ms' at most */
+int os_net_accept(int slot);                /* 1 once somebody has connected, into 'slot' */
+void os_net_deaf(void);                     /* no more listening */
+const char *os_net_connect(const char *name, int port);     /* into slot 0. NULL: on its way */
+int os_net_connected(void);                 /* 1 yes, 0 not yet, -1 it failed (said once) */
+int os_net_send(int slot, const void *data, int size);      /* all of it; 0: the connection is gone */
+int os_net_receive(int slot, void *data, int size); /* the bytes that are here; -1: the connection is gone */
+void os_net_wait(uint32_t ms);              /* until something comes on any, 'ms' at most */
+void os_net_drop(int slot);
 void os_net_address(char *text);            /* this machine's, 40 characters at most */
-void os_net_close(void);
+void os_net_close(void);                    /* everything */
 
 #endif

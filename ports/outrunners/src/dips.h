@@ -15,6 +15,9 @@ void dips_store(void);                      /* into the board's EEPROM */
 
 bool dips_free_play(void);
 
+/* This machine among linked cabinets, 1 (the master) to 4; 0 alone. For the next power on */
+void dips_set_cabinet(int number);
+
 /* A sum of the game's memory, the same on two machines that have run the same game */
 uint32_t dips_game_sum(void);
 

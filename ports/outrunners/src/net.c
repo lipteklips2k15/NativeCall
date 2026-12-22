@@ -5,7 +5,7 @@
 
 #include <string.h>
 
-#define VERSION      1
+#define VERSION      2
 #define RING         64
 #define SUM_FRAMES   64             /* how often the two compare their games */
 #define SUMS         8
@@ -46,20 +46,20 @@ static bool send_message(char letter, uint32_t number, const void *six)
 
     if (six)
         memcpy(&message[2], six, 6);
-    if (!os_net_send(message, MESSAGE))
+    if (!os_net_send(0, message, MESSAGE))
         gone = true;
     return !gone;
 }
 
 /* exactly 'size' bytes, or false: gone, or given up */
-static bool receive_all(void *to, int size, net_patience patience)
+static bool receive_all(int slot, void *to, int size, net_patience patience)
 {
     const uint32_t start = os_ms();
     uint8_t *at = to;
 
     while (size)
     {
-        const int got = os_net_receive(at, size);
+        const int got = os_net_receive(slot, at, size);
 
         if (got < 0)
             return false;
@@ -75,18 +75,27 @@ static bool receive_all(void *to, int size, net_patience patience)
     return true;
 }
 
+static const char lost[] = "The connection was lost.";
+
+const char *net_greet(int slot, enum net_kind mine, enum net_kind *theirs, net_patience patience)
+{
+    uint8_t hello[MESSAGE] = HELLO, answer[MESSAGE];
+
+    hello[4] = VERSION;
+    hello[5] = (uint8_t)mine;
+    if (!os_net_send(slot, hello, MESSAGE) || !receive_all(slot, answer, MESSAGE, patience))
+        return lost;
+    if (memcmp(answer, HELLO, 4) != 0 || answer[4] != VERSION || (answer[5] == NET_GUEST) == (mine == NET_GUEST))
+        return "The other side is not this version\nof OutRunners.";
+    *theirs = (enum net_kind)answer[5];
+    return NULL;
+}
+
 const char *net_begin(bool as_host, struct net_start *start, net_patience patience)
 {
     static const struct seat_input nothing = { 0xff, 0xff, 0xff, 0x80, 0, 0 };
-    static const char lost[] = "The connection was lost.";
-    uint8_t hello[MESSAGE] = HELLO, answer[MESSAGE], ping = 0;
+    uint8_t ping = 0;
 
-    hello[4] = VERSION;
-    hello[5] = as_host;
-    if (!os_net_send(hello, MESSAGE) || !receive_all(answer, MESSAGE, patience))
-        return lost;
-    if (memcmp(answer, HELLO, 4) != 0 || answer[4] != VERSION || answer[5] == as_host)
-        return "The other side is not this version\nof OutRunners.";
     if (as_host)
     {
         uint32_t longest = 0;
@@ -97,7 +106,7 @@ const char *net_begin(bool as_host, struct net_start *start, net_patience patien
             const uint32_t sent = os_ms();
             uint32_t took;
 
-            if (!os_net_send(&ping, 1) || !receive_all(&ping, 1, patience))
+            if (!os_net_send(0, &ping, 1) || !receive_all(0, &ping, 1, patience))
                 return lost;
             took = os_ms() - sent;
             if (count && took > longest)        /* (the first one may include looking up the way) */
@@ -108,7 +117,7 @@ const char *net_begin(bool as_host, struct net_start *start, net_patience patien
         if (delay > DELAY_MOST)
             delay = DELAY_MOST;
         delay_byte = (uint8_t)delay;
-        if (!os_net_send(&delay_byte, 1) || !os_net_send(start, sizeof(*start)))
+        if (!os_net_send(0, &delay_byte, 1) || !os_net_send(0, start, sizeof(*start)))
             return lost;
     }
     else
@@ -116,9 +125,9 @@ const char *net_begin(bool as_host, struct net_start *start, net_patience patien
         uint8_t delay_byte;
 
         for (int count = 0; count < PINGS; count++)
-            if (!receive_all(&ping, 1, patience) || !os_net_send(&ping, 1))
+            if (!receive_all(0, &ping, 1, patience) || !os_net_send(0, &ping, 1))
                 return lost;
-        if (!receive_all(&delay_byte, 1, patience) || !receive_all(start, sizeof(*start), patience))
+        if (!receive_all(0, &delay_byte, 1, patience) || !receive_all(0, start, sizeof(*start), patience))
             return lost;
         if (delay_byte < DELAY_LEAST || delay_byte > DELAY_MOST)
             return lost;
@@ -141,7 +150,7 @@ static bool listen_in(void)
 {
     for (;;)
     {
-        const int got = os_net_receive(&incoming[incoming_bytes], MESSAGE - incoming_bytes);
+        const int got = os_net_receive(0, &incoming[incoming_bytes], MESSAGE - incoming_bytes);
 
         if (got < 0)
         {

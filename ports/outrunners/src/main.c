@@ -12,6 +12,7 @@
 #include "sound/output.h"
 #include "game/assets.h"
 
+#include "cabinets.h"
 #include "dips.h"
 #include "menu.h"
 #include "net.h"
@@ -65,10 +66,12 @@ static uint32_t second_start, pictures, frames_run;
 static uint64_t drawing_time;
 
 /* why the game stops, and so what comes after */
-static enum { STOP_QUIT, STOP_RESTART, STOP_HOST, STOP_JOIN } stop_reason;
+static enum { STOP_QUIT, STOP_RESTART, STOP_HOST, STOP_JOIN, STOP_CABINETS, STOP_AGAIN } stop_reason;
+static bool stopping;
 static bool menu_wanted;
 static int test_frames;             /* the test button is held for the menu */
-static bool borrowed;               /* the memories are a network game's host's: not to be saved */
+static bool borrowed;               /* the records are a network game's host's: not to be saved */
+static bool settings_borrowed;      /* the settings are, or are a linked cabinet's */
 static uint64_t sound_base;         /* the sound's clock goes on when the board's starts again */
 static char host_address[64];
 static uint32_t end_at;             /* SECONDS */
@@ -98,7 +101,7 @@ static void save_eeprom(void)
     uint8_t bytes[S32_EEPROM_WORDS * 2];
     FILE *file;
 
-    if (borrowed || !s32_board.eeprom.dirty || !(file = fopen(EEPROM_FILE, "wb")))
+    if (settings_borrowed || !s32_board.eeprom.dirty || !(file = fopen(EEPROM_FILE, "wb")))
         return;
     eeprom_to_bytes(bytes);
     if (fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes))
@@ -264,6 +267,7 @@ static int press(int position, bool held)
 static void stop(int reason)
 {
     stop_reason = reason;
+    stopping = true;
     program_stop();
 }
 
@@ -336,7 +340,7 @@ static bool wait_for_other(uint32_t waited, bool other_paused)
     }
     if (said != say)
     {
-        menu_message(other_paused ? "The other player has paused.\n\nEscape: leave the game"
+        menu_message(other_paused ? "Another player has paused.\n\nEscape: leave the game"
             : "Waiting for the other player...\n\nEscape: leave the game");
         said = say;
     }
@@ -363,6 +367,32 @@ static bool network_controls(struct seat_input seats[2])
     return false;
 }
 
+/* The link board's frame (the game's machine.c): the other cabinets' records */
+extern void (*s32_link_board)(void);
+
+static void on_link_board(void)
+{
+    const uint64_t start = os_us();
+
+    if (stopping || !cabinets_playing())
+        return;
+    switch (cabinets_frame(s32_board.comm_ram, s32_board.comm_cn != 0, wait_for_other))
+    {
+        case CABINETS_OK:
+            next_frame += os_us() - start;
+            return;
+        case CABINETS_CHANGED:
+            stop(STOP_AGAIN);
+            return;
+        case CABINETS_OVER:
+            menu_message_wait(cabinets_number() == 1 ? "All the others have left." : "The host has left.", 4000);
+            break;
+        case CABINETS_CANCELLED:
+            break;
+    }
+    stop(STOP_RESTART);
+}
+
 static void on_controls_update(void)
 {
     s32_inputs *input = &s32_board.input;
@@ -386,7 +416,7 @@ static void on_controls_update(void)
         input->port_b[player] = seats[player].port_b;
         input->port_e[player] = seats[player].port_e;
     }
-    if (!net_playing())
+    if (!net_playing() && !cabinets_playing())
     {
         if (os_keys[KEY_9])
             input->port_e[0] &= (uint8_t)~0x01;
@@ -410,7 +440,8 @@ static void pause_game(void)
 
     menu_wanted = false;
     net_pause(true);
-    choice = menu_pause(&show_fps, host_address, net_playing());
+    cabinets_pause(true);
+    choice = menu_pause(&show_fps, host_address, net_playing() || cabinets_playing());
     os_display_text(NULL);
     if (end_at)
         end_at += os_ms() - start;
@@ -420,12 +451,13 @@ static void pause_game(void)
     drawing_time = 0;
     switch (choice)
     {
-        case MENU_RESUME:  net_pause(false); break;
+        case MENU_RESUME:  net_pause(false); cabinets_pause(false); break;
         case MENU_TEST:    test_frames = 4; break;
         case MENU_RESTART: stop(STOP_RESTART); break;
         case MENU_QUIT:    stop(STOP_QUIT); break;
         case MENU_HOST:    stop(STOP_HOST); break;
         case MENU_JOIN:    stop(STOP_JOIN); break;
+        case MENU_CABINETS: stop(STOP_CABINETS); break;
     }
 }
 
@@ -579,18 +611,106 @@ static bool still_patient(uint32_t waited, bool other_paused)
     return waited < 15000 && !menu_cancelled();
 }
 
-/* Finds the other machine and agrees on the start; the host's memories are in the board. false: no game, and the
-   player knows */
-static bool find_other(bool host, struct net_start *start)
+static bool barely_patient(uint32_t waited, bool other_paused)
+{
+    (void)other_paused;
+    return waited < 3000 && !menu_cancelled();
+}
+
+/* The host of linked cabinets: takes in guests until the player says go, or all are there. false: cancelled */
+static bool gather_cabinets(void)
+{
+    char text[240], own[40];
+    int shown = 0;
+
+    os_net_address(own);
+    cabinets_open();
+    for (;;)
+    {
+        const int slot = cabinets_free_slot();
+        int there, answer;
+
+        if (slot >= 0 && os_net_accept(slot) > 0)
+        {
+            enum net_kind theirs;
+
+            if (net_greet(slot, NET_HOST_CABINETS, &theirs, barely_patient) == NULL)
+                cabinets_add(slot);
+            else
+                os_net_drop(slot);
+        }
+        there = cabinets_lobby();
+        if (there != shown)
+        {
+            snprintf(text, sizeof(text), "%d of %d cabinets are here.\n\nThis Amiga's address:\n  %s\n\n%s\nEscape: cancel",
+                there, CABINETS, own, there > 1 ? "Return: start now" : "");
+            menu_message(text);
+            shown = there;
+        }
+        answer = menu_answer();
+        if (answer < 0)
+            return false;
+        if (there == CABINETS || (answer > 0 && there > 1))
+        {
+            if (cabinets_start(barely_patient))
+                return true;
+            shown = 0;
+        }
+        os_wait_until(os_us() + 20000);
+    }
+}
+
+/* A guest of linked cabinets: until the host starts. NULL, or what went wrong ("": the player knows) */
+static const char *wait_for_start(void)
+{
+    char text[120];
+    int shown = -1, there;
+
+    cabinets_join();
+    for (;;)
+    {
+        const enum cabinets_result result = cabinets_wait_start(&there);
+
+        if (result == CABINETS_CHANGED)
+            return NULL;
+        if (result == CABINETS_OVER)
+            return "The host has left.";
+        if (there != shown)
+        {
+            snprintf(text, sizeof(text), "%d of %d cabinets are here.\n\nWaiting for the host to start.\n\nEscape: cancel",
+                there, CABINETS);
+            menu_message(text);
+            shown = there;
+        }
+        if (menu_cancelled())
+            return "";
+        os_net_wait(20);
+        os_wait_until(os_us() + 1000);
+    }
+}
+
+/* Finds the other machines and agrees on the start; for a game of two the host's memories are in 'start'. NET_GUEST:
+   no game, and the player knows; else the kind of game */
+static enum net_kind find_others(enum net_kind mine, struct net_start *start)
 {
     const int port = arguments.port ? (int)arguments.port : NET_PORT;
-    const char *problem = host ? os_net_listen(port) : os_net_connect(host_address, port);
+    const char *problem = mine == NET_GUEST ? os_net_connect(host_address, port) : os_net_listen(port);
+    enum net_kind game = mine, theirs;
     char text[200], own[40];
     int state;
 
+    if (!problem && mine == NET_HOST_CABINETS)
+    {
+        if (gather_cabinets())
+        {
+            os_net_deaf();
+            return mine;
+        }
+        problem = "";
+    }
     if (!problem)
     {
-        if (host)
+        if (mine == NET_HOST)
         {
             os_net_address(own);
             snprintf(text, sizeof(text), "Waiting for the other player.\n\nThis Amiga's address:\n  %s\n\nEscape: cancel",
@@ -599,12 +719,12 @@ static bool find_other(bool host, struct net_start *start)
         else
             snprintf(text, sizeof(text), "Calling\n  %.34s\n\nEscape: cancel", host_address);
         menu_message(text);
-        while ((state = host ? os_net_accept() : os_net_connected()) == 0)
+        while ((state = mine == NET_HOST ? os_net_accept(0) : os_net_connected()) == 0)
         {
             if (menu_cancelled())
             {
                 os_net_close();
-                return false;
+                return NET_GUEST;
             }
             os_wait_until(os_us() + 20000);
         }
@@ -612,17 +732,23 @@ static bool find_other(bool host, struct net_start *start)
             problem = "Nobody is hosting there.";
         else
         {
-            if (!host)
+            os_net_deaf();
+            if (mine == NET_GUEST)
                 save_address();
             menu_message("Connected. Starting...");
-            problem = net_begin(host, start, still_patient);
+            problem = net_greet(0, mine, &theirs, still_patient);
+            if (!problem && mine == NET_GUEST)
+                game = theirs;
+            if (!problem)
+                problem = game == NET_HOST_CABINETS ? wait_for_start() : net_begin(mine == NET_HOST, start, still_patient);
         }
     }
     if (!problem)
-        return true;
-    os_net_close();
-    menu_message_wait(problem, 5000);
-    return false;
+        return game;
+    cabinets_end();
+    if (problem[0])
+        menu_message_wait(problem, 5000);
+    return NET_GUEST;
 }
 
 /* ---- the machine ---- */
@@ -637,7 +763,8 @@ static void power_on(const struct net_start *start)
 {
     sound_base += s32_board.cycles;
     s32_init(NULL);
-    borrowed = start != NULL && !net_is_host();
+    borrowed = settings_borrowed = start != NULL && !net_is_host();
+    dips_set_cabinet(0);
     if (start)
     {
         eeprom_from_bytes(start->eeprom);
@@ -680,26 +807,46 @@ static void play(void)
     show_seat(shown_screen);
     if (arguments.seconds)
         end_at = os_ms() + arguments.seconds * 1000;    /* (of play, not of loading) */
-    stop_reason = arguments.host ? STOP_HOST : (arguments.join[0] ? STOP_JOIN : STOP_RESTART);
+    s32_link_board = on_link_board;
+    stop_reason = arguments.host ? (arguments.cabinets ? STOP_CABINETS : STOP_HOST)
+        : (arguments.join[0] ? STOP_JOIN : STOP_RESTART);
     while (stop_reason != STOP_QUIT)
     {
-        const bool host = stop_reason == STOP_HOST;
+        const int reason = stop_reason;
         struct net_start start;
-        bool linked = false;
+        enum net_kind game = NET_GUEST;         /* (none) */
 
         power_on(NULL);
-        if (host || stop_reason == STOP_JOIN)
+        if (reason == STOP_AGAIN)
+        {
+            char text[80];
+
+            game = NET_HOST_CABINETS;
+            snprintf(text, sizeof(text), "One has left.\nStarting again with %d.", cabinets_count());
+            menu_message_wait(text, 2000);
+        }
+        else if (reason != STOP_RESTART)
         {
             eeprom_to_bytes(start.eeprom);
             swap_halfwords(start.backup_ram, &s32_board.shared_ram[BACKUP_RAM_START]);
-            if ((linked = find_other(host, &start)))
-            {
-                power_on(&start);
-                show_seat(host ? 0 : 1);
-            }
+            game = find_others(reason == STOP_HOST ? NET_HOST : (reason == STOP_CABINETS ? NET_HOST_CABINETS : NET_GUEST),
+                &start);
+        }
+        if (game == NET_HOST)
+        {
+            power_on(&start);
+            show_seat(net_is_host() ? 0 : 1);
+        }
+        else if (game == NET_HOST_CABINETS)
+        {
+            dips_set_cabinet(cabinets_number());
+            printf("Linked: cabinet %d of %d, %d frames behind\n", cabinets_number(), cabinets_count(), cabinets_delay());
+            settings_borrowed = true;
+            borrowed = cabinets_number() != 1;
+            show_seat(0);
         }
         os_display_clear();
-        menu_wanted = false;
+        menu_wanted = stopping = false;
         next_frame = os_us();
         second_start = os_ms();
         stop_reason = STOP_QUIT;
@@ -707,11 +854,12 @@ static void play(void)
         save_eeprom();
         save_backup_ram();
         os_free_game_tasks();
-        if (linked)
-        {
+        if (net_playing())
             net_end();
+        if (cabinets_playing() && stop_reason != STOP_AGAIN)
+            cabinets_end();
+        if (game != NET_GUEST && stop_reason != STOP_AGAIN)
             show_seat(arguments.right);
-        }
     }
 }
 

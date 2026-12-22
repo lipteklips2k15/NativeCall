@@ -51,14 +51,29 @@ static void set_free_play(void)
         }
 }
 
+static int cabinet;
+
+void dips_set_cabinet(int number)
+{
+    cabinet = number;
+}
+
 /* Called by the game once it has its settings: free play, unless the player has had the choice */
 void dips_loaded(void)
 {
-    if (settings()->pad_06[0] == SEEN)
+    if (settings()->pad_06[0] != SEEN)
+    {
+        set_free_play();
+        settings()->pad_06[0] = SEEN;
+        dips_store();
+    }
+    if (!cabinet)
         return;
-    set_free_play();
-    settings()->pad_06[0] = SEEN;
-    dips_store();
+    /* (as the test menu's NETWORK ASSIGNMENTS would) */
+    settings()->stand_alone = 0;
+    settings()->isdn_mode = 0;
+    settings()->link_master = cabinet == 1;
+    settings()->cabinet_id = (uint8_t)(cabinet - 1);
 }
 
 int dips_count(void)

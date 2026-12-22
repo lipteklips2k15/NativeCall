@@ -22,7 +22,7 @@ LDFLAGS     := $(CPU) -noixemul
 RUNTIME := machine io script memory_census video_layer sound_program sound_schedule sound_requests sound_layer \
            sampler game assets assets_media assets_midi game_sound game_tests video_devices devices \
            layer_memories json png inflate
-PORT    := main video_fast selftest dips menu net
+PORT    := main video_fast selftest dips menu net cabinets
 OS      := os_main os_tasks os_display os_sound os_net
 
 GAME_SRCS := $(RUNTIME:%=runtime/src/%.c) $(sort $(patsubst $(GAME)/%,%,$(shell find $(GAME)/src -name '*.c')))
@@ -76,9 +76,9 @@ check:
 	$(B)/check/sampler_test
 
 # The whole port on this computer, with test/os_pc.c in AmigaOS' place: keys from a script, pictures into files
-PC_FLAGS := -O2 -g -w -std=gnu11 -fno-strict-aliasing -DORUNNERS_AMIGA -I$(GAME)/runtime/include -Isrc -Itest \
+PC_FLAGS := -O2 -g -w -Werror=implicit-function-declaration -std=gnu11 -fno-strict-aliasing -DORUNNERS_AMIGA -I$(GAME)/runtime/include -Isrc -Itest \
             -I$(GAME)/src -I$(GAME)/src/sound $(PC_EXTRA)
-PC_OBJS  := $(GAME_SRCS:%.c=$(B)/pc/%.o) $(B)/pc/runtime/src/tasks.o $(PORT:%=$(B)/pc/%.o) $(B)/pc/os_pc.o
+PC_OBJS  := $(GAME_SRCS:%.c=$(B)/pc/%.o) $(B)/pc/runtime/src/tasks.o $(PORT:%=$(B)/pc/%.o) $(B)/pc/os_pc.o $(B)/pc/autopilot.o
 
 pc: $(B)/OutRunnersPC
 
@@ -90,7 +90,7 @@ $(PORT:%=$(B)/pc/%.o): $(B)/pc/%.o: src/%.c $(wildcard src/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) $(PC_FLAGS) -c $< -o $@
 
-$(B)/pc/os_pc.o: test/os_pc.c $(wildcard src/*.h)
+$(B)/pc/os_pc.o $(B)/pc/autopilot.o: $(B)/pc/%.o: test/%.c $(wildcard src/*.h)
 	@mkdir -p $(@D)
 	$(HOSTCC) $(PC_FLAGS) -c $< -o $@
 

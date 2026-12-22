@@ -56,6 +56,32 @@ index e349aba..f9e8789 100644
  	if (program_frame_done)
  		program_frame_done();
  }
+diff --git a/runtime/src/machine.c b/runtime/src/machine.c
+index 23f2513..296e193 100644
+--- a/runtime/src/machine.c
++++ b/runtime/src/machine.c
+@@ -411,6 +411,10 @@ uint64_t s32_state_hash(void)
+ /* What the link board does each frame with no other cabinet on the line (MAME's simulation of
+    EPR-15033, the board of Stadium Cross and OutRunners): when the program has written its greeting,
+    "V70", the board answers "Z80" and clears the rest of its memory; the link stays offline */
++#ifdef ORUNNERS_AMIGA
++void (*s32_link_board)(void);
++#endif
++
+ static void comm_tick(void)
+ {
+ 	uint8_t *ram = s32_board.comm_ram;
+@@ -730,6 +734,10 @@ void s32_vblank_start(void)
+ 		s32_board.controls_update();
+ 	s32_signal_irq(S32_IRQ_VBLANK_START);
+ 	comm_tick();
++#ifdef ORUNNERS_AMIGA
++	if (s32_link_board)
++		s32_link_board();    /* (other cabinets on the line) */
++#endif
+ }
+ 
+ void s32_vblank_end(void)
 diff --git a/runtime/src/sampler.c b/runtime/src/sampler.c
 index 22d53b8..b6b9244 100644
 --- a/runtime/src/sampler.c
@@ -114,6 +140,29 @@ index 86b717d..3a5e347 100644
  	output.mix_count = count;
  	output.hash = hash;
  	for (size_t index = count * 2; index < output.count * 2; index++)
+diff --git a/src/race/link.c b/src/race/link.c
+index 361787a..9ec5d4b 100644
+--- a/src/race/link.c
++++ b/src/race/link.c
+@@ -1022,6 +1022,18 @@ void link_take_master_settings(void)
+ 	for (;;)
+ 	{
+ 		wait_for_frame();
++#ifdef ORUNNERS_AMIGA
++		/* (over a network the first records may take longer than those six frames) */
++		if (world->link_off == 0u && world->link_failed == 0u && world->test_mode_on == 0u)
++		{
++			bool all_here = true;
++
++			for (uint32_t player = 0; player < world->player_count; player++)
++				all_here &= link->bytes[0x10u + player * 0x70u] != 0u;    /* (its machine) */
++			if (!all_here)
++				continue;
++		}
++#endif
+ 		if (game->eeprom.settings.isdn_mode == 0u)
+ 			break;
+ 		isdn_records_ready = device_read8(LINK_ISDN_RECORDS_READY);
 diff --git a/src/scenes/coin_prompts.c b/src/scenes/coin_prompts.c
 index e94864b..fd9782d 100644
 --- a/src/scenes/coin_prompts.c

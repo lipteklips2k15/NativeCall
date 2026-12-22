@@ -2,8 +2,8 @@
     os_pc.c - os.h on a PC, to test the port without an Amiga: no window and no sound, keys from a script,
     pictures into files, and a clock that does not wait (only the network's waits are real).
 
-        OutRunnersPC [the port's arguments: ASSETS dir, BOTH, RIGHT, HOST, JOIN address, PORT n, SECONDS n, NOSOUND]
-        ORUN_SCRIPT   a file of 'POLL down|up|tap CODE' (hex), 'POLL type TEXT', 'POLL shot FILE.ppm', 'POLL poke', 'POLL sleep MS',
+        OutRunnersPC [the port's arguments: ASSETS dir, BOTH, RIGHT, HOST, CABINETS, JOIN address, PORT n, SECONDS n, NOSOUND]
+        ORUN_SCRIPT   a file of 'POLL down|up|tap CODE' (hex), 'POLL type TEXT', 'POLL shot FILE.ppm', 'POLL poke', 'POLL autopilot', 'POLL easy', 'POLL sleep MS',
                       'POLL end';
                       POLL counts os_poll_events: one a game frame, one each look at the keys in a menu
         ORUN_SUMS     a file for every frame's sum of the game's memory
@@ -43,6 +43,7 @@ __attribute__((constructor)) static void keep_line(int count, char **words)
         else if (!strcasecmp(word, "BOTH")) from_line.both = 1;
         else if (!strcasecmp(word, "RIGHT")) from_line.right = 1;
         else if (!strcasecmp(word, "HOST")) from_line.host = 1;
+        else if (!strcasecmp(word, "CABINETS")) from_line.cabinets = 1;
         else if (!strcasecmp(word, "NOSOUND")) from_line.no_sound = 1;
         else { fprintf(stderr, "What is %s?\n", word); exit(20); }
     }
@@ -149,6 +150,11 @@ static unsigned long next_poll;
 static char next_words[200];
 static unsigned long polls;
 
+static bool autopilot;
+int autopilot_steer(void);
+int autopilot_finished(void);
+int autopilot_offset(void);
+
 static void next_line(void)
 {
     next_words[0] = '\0';
@@ -176,6 +182,19 @@ int os_poll_events(void)
     if (release)
         os_keys[release] = 0;
     release = 0;
+    if (autopilot)
+    {
+        static int finished;
+        const int way = autopilot_steer();
+
+        os_keys[0x4f] = way < 0;
+        os_keys[0x4e] = way > 0;
+        if (getenv("ORUN_AUTOPILOT") && polls % 30 == 0)
+            printf("poll %lu off %d way %d\n", polls, autopilot_offset(), way);
+        if (autopilot_finished() && !finished)
+            printf("GOAL at poll %lu, frame %llu\n", polls, (unsigned long long)program_frames());
+        finished = autopilot_finished();
+    }
     for (polls++; next_poll <= polls; next_line())
     {
         char word[16], rest[180] = "";
@@ -195,6 +214,20 @@ int os_poll_events(void)
             write_picture(rest);
         if (!strcmp(word, "sleep"))
             usleep((useconds_t)atoi(rest) * 1000);
+        if (!strcmp(word, "autopilot"))
+            autopilot = true;
+        if (!strcmp(word, "easy"))
+        {
+            char value[32];
+
+            for (int dip = 2; dip < 9; dip++)       /* the difficulty, and the six times */
+                do
+                {
+                    dips_change(dip, 1);
+                    dips_value(dip, value, sizeof(value));
+                } while (strcmp(value, dip == 2 ? "1 of 8" : "+5 s"));
+            dips_store();
+        }
         if (!strcmp(word, "poke"))      /* the two games are no longer the same */
             s32_board.work_ram[0x100] ^= 1;
         if (!strcmp(word, "end"))
@@ -231,7 +264,7 @@ uint32_t os_sound_gaps(void) { return 0; }
 
 /* ---- the network ---- */
 
-static int listener = -1, connection = -1;
+static int listener = -1, connections[NET_SLOTS] = { -1, -1, -1 };
 
 static struct sockaddr_in place(const char *name, int port)
 {
@@ -262,72 +295,83 @@ const char *os_net_listen(int port)
     return NULL;
 }
 
-int os_net_accept(void)
+int os_net_accept(int slot)
 {
     struct pollfd wait = { listener, POLLIN, 0 };
 
     poll(&wait, 1, 500);        /* (so that waiting does not use up the script) */
-    if ((connection = accept(listener, NULL, NULL)) < 0)
+    if ((connections[slot] = accept(listener, NULL, NULL)) < 0)
         return 0;
-    set_up(connection);
-    close(listener);
-    listener = -1;
+    set_up(connections[slot]);
     return 1;
+}
+
+void os_net_deaf(void)
+{
+    if (listener >= 0)
+        close(listener);
+    listener = -1;
 }
 
 const char *os_net_connect(const char *name, int port)
 {
     struct sockaddr_in address = place(name, port);
 
-    connection = socket(AF_INET, SOCK_STREAM, 0);
-    set_up(connection);
-    if (connect(connection, (struct sockaddr *)&address, sizeof(address)) < 0 && errno != EINPROGRESS)
+    connections[0] = socket(AF_INET, SOCK_STREAM, 0);
+    set_up(connections[0]);
+    if (connect(connections[0], (struct sockaddr *)&address, sizeof(address)) < 0 && errno != EINPROGRESS)
         return "Nobody is hosting there.";
     return NULL;
 }
 
 int os_net_connected(void)
 {
-    struct pollfd wait = { connection, POLLOUT, 0 };
+    struct pollfd wait = { connections[0], POLLOUT, 0 };
     int error = 0;
     socklen_t size = sizeof(error);
 
     if (poll(&wait, 1, 1) <= 0)
         return 0;
-    getsockopt(connection, SOL_SOCKET, SO_ERROR, &error, &size);
+    getsockopt(connections[0], SOL_SOCKET, SO_ERROR, &error, &size);
     return error ? -1 : 1;
 }
 
-int os_net_send(const void *data, int size)
+int os_net_send(int slot, const void *data, int size)
 {
-    return send(connection, data, (size_t)size, MSG_NOSIGNAL) == size;
+    return send(connections[slot], data, (size_t)size, MSG_NOSIGNAL) == size;
 }
 
-int os_net_receive(void *data, int size)
+int os_net_receive(int slot, void *data, int size)
 {
-    const ssize_t got = recv(connection, data, (size_t)size, 0);
+    const ssize_t got = recv(connections[slot], data, (size_t)size, 0);
 
     return got > 0 ? (int)got : (got < 0 && errno == EAGAIN ? 0 : -1);
 }
 
 void os_net_wait(uint32_t ms)
 {
-    struct pollfd wait = { connection, POLLIN, 0 };
+    struct pollfd wait[NET_SLOTS] = { { connections[0], POLLIN, 0 }, { connections[1], POLLIN, 0 },
+        { connections[2], POLLIN, 0 } };
     const uint64_t start = real_us();
 
-    poll(&wait, 1, (int)ms);
+    poll(wait, NET_SLOTS, (int)ms);
     clock_us += real_us() - start;
 }
 
 void os_net_address(char *text) { strcpy(text, "127.0.0.1"); }
 
+void os_net_drop(int slot)
+{
+    if (connections[slot] >= 0)
+        close(connections[slot]);
+    connections[slot] = -1;
+}
+
 void os_net_close(void)
 {
-    if (listener >= 0)
-        close(listener);
-    if (connection >= 0)
-        close(connection);
-    listener = connection = -1;
+    os_net_deaf();
+    for (int slot = 0; slot < NET_SLOTS; slot++)
+        os_net_drop(slot);
 }
 
 int os_open(void) { return 1; }

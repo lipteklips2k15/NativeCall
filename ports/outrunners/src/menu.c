@@ -179,6 +179,13 @@ static void rest(void)
     os_wait_until(os_us() + 20000);
 }
 
+int menu_answer(void)
+{
+    const enum press press = next_press(false);
+
+    return press == CHOOSE ? 1 : (press == BACK ? -1 : 0);
+}
+
 bool menu_cancelled(void)
 {
     return next_press(false) == BACK;
@@ -261,7 +268,7 @@ static void dips_page(void)
 static enum menu_choice network_page(char *address)
 {
     static struct line lines[LINES_MOST];
-    enum { HOST, JOIN, RETURN_, COUNT };
+    enum { HOST, LINK, JOIN, RETURN_, COUNT };
     int cursor = 0;
 
     for (bool draw = true;;)
@@ -274,15 +281,16 @@ static enum menu_choice network_page(char *address)
         {
             snprintf(shown, sizeof(shown), "%.22s%s", length > 22 ? address + length - 22 : address,
                 cursor == JOIN ? "_" : "");
-            line_set(&lines[0], "Host a game (left seat)", "", cursor == HOST, false);
-            line_set(&lines[1], "Join a game at", shown, cursor == JOIN, false);
-            line_set(&lines[2], "Back", "", cursor == RETURN_, false);
-            line_set(&lines[3], "", "", false, false);
-            line_set(&lines[4], "Type the host's address on the", "", false, true);
-            line_set(&lines[5], "second line, then Return. The game", "", false, true);
-            line_set(&lines[6], "starts anew on both machines, with", "", false, true);
-            line_set(&lines[7], "the host's dip switches.", "", false, true);
-            show_box("NETWORK GAME", lines, 8);
+            line_set(&lines[HOST], "Host for two players", "", cursor == HOST, false);
+            line_set(&lines[LINK], "Host linked cabinets (2 to 4)", "", cursor == LINK, false);
+            line_set(&lines[JOIN], "Join either at", shown, cursor == JOIN, false);
+            line_set(&lines[RETURN_], "Back", "", cursor == RETURN_, false);
+            line_set(&lines[4], "", "", false, false);
+            line_set(&lines[5], "To join, type the host's address", "", false, true);
+            line_set(&lines[6], "on the third line, then Return. The", "", false, true);
+            line_set(&lines[7], "game starts anew on all machines,", "", false, true);
+            line_set(&lines[8], "with the host's dip switches.", "", false, true);
+            show_box("NETWORK GAME", lines, 9);
         }
         draw = true;
         press = next_press(cursor == JOIN);
@@ -293,6 +301,8 @@ static enum menu_choice network_page(char *address)
             return MENU_RESUME;
         else if (press == CHOOSE && cursor == HOST)
             return MENU_HOST;
+        else if (press == CHOOSE && cursor == LINK)
+            return MENU_CABINETS;
         else if (press == CHOOSE && address[0])
             return MENU_JOIN;
         else if (cursor == JOIN && (os_key_pressed(KEY_BACKSPACE) || os_key_pressed(KEY_DELETE)))

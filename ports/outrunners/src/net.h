@@ -30,7 +30,11 @@ enum net_result { NET_OK, NET_LEFT, NET_OUT_OF_STEP, NET_CANCELLED };
 /* Asked again and again while something is waited for ('waited' ms so far): false gives up */
 typedef bool (*net_patience)(uint32_t waited, bool other_paused);
 
-/* The connection is there (os.h): agree on the start. The host fills in 'start', the guest gets it. NULL, or
+/* A new connection's first words: what each end is. NULL, or what is wrong (the slot stays open) */
+enum net_kind { NET_GUEST, NET_HOST, NET_HOST_CABINETS };
+const char *net_greet(int slot, enum net_kind mine, enum net_kind *theirs, net_patience patience);
+
+/* They have greeted, in slot 0: agree on the start. The host fills in 'start', the guest gets it. NULL, or
    what went wrong */
 const char *net_begin(bool host, struct net_start *start, net_patience patience);
 bool net_playing(void);
