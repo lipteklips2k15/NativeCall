@@ -167,8 +167,8 @@ It needs Docker and git; `test` needs gcc and make instead of Docker. The game's
   differ. Two emulated Amigas linked, raced and paused.
 
 - Linked cabinets: two, three and four PC copies in one race, also with all eight seats taken; a race of two to its
-  goal; pausing, leaving, the host leaving, and a slow, broken-up connection. Three emulated Amigas linked, as far as
-  choosing the cars.
+  goal; pausing, leaving, the host leaving, and a slow, broken-up connection. Three emulated Amigas linked and
+  raced past the first checkpoint.
 - A whole race to its goal, on a PC, driven by `test/autopilot.c`.
 
 **Not tested:** two players on one Amiga with two pads, and network games between real Amigas or over the internet.
