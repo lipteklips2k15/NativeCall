@@ -11,14 +11,16 @@
 
 /* ---- os_tasks.c: runs body() on a stack of its own (a Shell gives 4 KB) ---- */
 int os_run_with_stack(int (*body)(void), uint32_t stack_size);
+void os_free_game_tasks(void);      /* those the game made; from the port's own, between two runs */
 
 /* ---- os_main.c ---- */
 int os_open(void);                  /* libraries and timer; 0 when one is missing (it has said so) */
 struct os_arguments
 {
     char assets[256];               /* the folder, "" for PROGDIR:assets */
-    int both, right, no_sound, fps, test, argb, integer, automatic;
-    uint32_t mode, size, seconds, unit;
+    char join[64];                  /* the address of a network game's host */
+    int both, right, no_sound, fps, test, argb, integer, automatic, host;
+    uint32_t mode, size, seconds, unit, port;
 };
 int os_arguments(struct os_arguments *arguments);   /* the Shell's; none from Workbench. 0: wrong, said */
 void os_close(void);                /* everything below too; safe to call twice */
@@ -54,6 +56,8 @@ void os_message(const char *text);          /* Shell, or a requester when starte
 extern uint8_t os_keys[128];                /* by raw key code: 1 while held */
 int os_poll_events(void);                   /* 0 once the user breaks the program (Ctrl-C) */
 int os_key_pressed(int code);               /* since the last call */
+char os_typed(void);                        /* the next character typed, 0: none */
+const uint8_t *os_letter(char letter);      /* 8 rows of 8 pixels, the left one in bit 7 */
 
 enum
 {
@@ -68,5 +72,17 @@ void os_sound_close(void);
 /* 'frames' stereo samples; dropped when more than 'most' frames already wait */
 void os_sound_queue(const int16_t *samples, uint32_t frames, uint32_t most);
 uint32_t os_sound_gaps(void);               /* buffers that could not be filled in time */
+
+
+/* ---- os_net.c: one TCP connection ---- */
+const char *os_net_listen(int port);        /* NULL, or what is wrong */
+int os_net_accept(void);                    /* 1 once somebody has connected */
+const char *os_net_connect(const char *name, int port);     /* NULL: on its way */
+int os_net_connected(void);                 /* 1 yes, 0 not yet, -1 it failed */
+int os_net_send(const void *data, int size);        /* all of it; 0: the connection is gone */
+int os_net_receive(void *data, int size);           /* the bytes that are here; -1: the connection is gone */
+void os_net_wait(uint32_t ms);              /* until something comes, 'ms' at most */
+void os_net_address(char *text);            /* this machine's, 40 characters at most */
+void os_net_close(void);
 
 #endif

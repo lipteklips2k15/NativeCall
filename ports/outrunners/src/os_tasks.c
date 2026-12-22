@@ -22,10 +22,11 @@ struct host_task
     void *sp;                       /* while it is set aside */
     APTR lower, upper;
     void (*start)(void);
+    struct host_task *next;
 };
 
 static struct host_task shell_task;     /* the stack main() was called on */
-static struct host_task *current;
+static struct host_task *current, *game_tasks;
 static int (*stack_body)(void);
 static int stack_rc;
 
@@ -116,7 +117,23 @@ host_task *host_task_main(void)
 
 host_task *host_task_create(void (*start)(void))
 {
-    return make_task(start, TASK_STACK_SIZE);
+    struct host_task *task = make_task(start, TASK_STACK_SIZE);
+
+    task->next = game_tasks;
+    game_tasks = task;
+    return task;
+}
+
+void os_free_game_tasks(void)
+{
+    while (game_tasks)
+    {
+        struct host_task *task = game_tasks;
+
+        game_tasks = task->next;
+        free(task->lower);
+        free(task);
+    }
 }
 
 void host_task_switch(host_task *to)

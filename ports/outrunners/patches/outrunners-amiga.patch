@@ -114,3 +114,65 @@ index 86b717d..3a5e347 100644
  	output.mix_count = count;
  	output.hash = hash;
  	for (size_t index = count * 2; index < output.count * 2; index++)
+diff --git a/src/scenes/coin_prompts.c b/src/scenes/coin_prompts.c
+index e94864b..fd9782d 100644
+--- a/src/scenes/coin_prompts.c
++++ b/src/scenes/coin_prompts.c
+@@ -229,6 +229,16 @@ struct object *coin_prompt_start_key_prompt(uint32_t piece_count, uint8_t first_
+ {
+ 	struct object *object = NULL;
+ 
++#ifdef ORUNNERS_AMIGA
++	/* (no ignition key here: the board's own PUSH START BUTTON, which this version of the game never shows) */
++	(void)piece_count;
++	(void)first_piece;
++	object = start_object();
++	object->handler = FUNCTION_coin_prompt_message_update;
++	host_of(object)->coin_prompt_message.prompt = current_object;
++	object->coin_prompt_message.message = 2u;
++	return object;
++#endif
+ 	do
+ 	{
+ 		object = start_object();
+@@ -306,14 +316,22 @@ void credit_display_update(void)
+ 		{
+ 			current_object->state++;
+ 			text = credit_free_play_text;
++#ifdef ORUNNERS_AMIGA
++			draw_text(text->x - 8u, text->y, text->attribute, (const uint8_t *)"PRESS START");
++#else
+ 			draw_text(text->x, text->y, text->attribute, text->characters);
++#endif
+ 			return;
+ 		}
+ 		current_object->state += 2u;
+ 		break;
+ 	case 1:
+ 		text = credit_free_play_text;
++#ifdef ORUNNERS_AMIGA
++		draw_text(text->x - 8u, text->y, text->attribute, (const uint8_t *)"PRESS START");
++#else
+ 		draw_text(text->x, text->y, text->attribute, text->characters);
++#endif
+ 		return;
+ 	case 2:
+ 		break;
+diff --git a/src/system/main.c b/src/system/main.c
+index e71cf8e..20bef7b 100644
+--- a/src/system/main.c
++++ b/src/system/main.c
+@@ -593,6 +593,13 @@ void initialise_devices(uint32_t checksum)
+ 
+ 	init_io_chips();
+ 	load_settings(checksum);
++#ifdef ORUNNERS_AMIGA
++	{
++		extern void dips_loaded(void);
++
++		dips_loaded();    /* (free play, the first time) */
++	}
++#endif
+ 	init_sprite_chip();
+ 	load_sprite_ram_tables();
+ 	init_video();

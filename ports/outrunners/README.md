@@ -4,8 +4,8 @@ A port of [outrunners-decomp](https://github.com/cheviman/outrunners-decomp), Se
 Sega's 1992 arcade game *OutRunners*, to 68k Amigas. It is meant for an Emu68/PiStorm machine with a graphics card
 driver and AHI, and is plain 68k code: it does not need NativeCall.
 
-**Status: the game plays in an emulator** (see [What has been tested](#what-has-been-tested)); on real hardware it is
-still being tried out.
+**Status: the game plays**, in an emulator (see [What has been tested](#what-has-been-tested)) and on real hardware; the
+network game has only been played in emulators so far.
 
 ## What you need
 
@@ -15,6 +15,7 @@ still being tried out.
   with coarser colours.
 - `ahi.device` for sound (optional). It plays through AHI unit 0; the AHI preferences
   say which sound card and mode that is. `UNIT` picks another.
+- TCP/IP software with `bsdsocket.library` (Roadshow, AmiTCP, Miami) for a network game (optional).
 - Your own OutRunners ROM set (MAME's `orunners`), and a PC with Python 3.10 or newer to extract its data once.
 
 ## Installing
@@ -62,6 +63,9 @@ modes it grows by whole numbers.
 | `ARGB` | hand the pictures to the graphics library instead of writing to the card's memory: slower, for when the screen stays black |
 | `UNIT n` | AHI unit 0 to 3 (default 0) |
 | `NOSOUND` | no sound |
+| `HOST` | start by waiting for a network game's other player |
+| `JOIN address` | start by joining the network game at that address |
+| `PORT n` | the network game's TCP port (default 4992; the same on both) |
 | `FPS` | show the speed (also F3) |
 | `TEST` | the test scene |
 | `SECONDS n` | stop after n seconds of play |
@@ -75,13 +79,42 @@ modes it grows by whole numbers.
 | Gear up, down | Q, A | up or forward, down or reverse |
 | DJ | Space | yellow |
 | Song back, on | [ and ] | |
-| Coin | 5 (player 2: 6) | green |
 | Start | 1 (player 2: 2) | play |
+| Pause | P or Escape | green |
+| Coin, with free play off | 5 (player 2: 6) | green |
 
-9: service. F2: test menu. F3: speed. F4: the other player's screen. Escape: quit.
+9: service. F2: test. F3: speed. F4: the other player's screen.
 
 Player 1's pad goes in the joystick port, player 2's in the mouse port. The settings and records are kept next to the
 program, in `orunners.eeprom` and `orunners.bookkeeping`, the same files as the PC version's.
+
+## Pause menu, dip switches
+
+P, Escape or the pad's green button stops the game and opens a menu: cursor keys or pad, Return or red to choose, Escape
+or blue to go back. Quit is there too. (With free play off the green button is the coin.)
+
+*Dip switches* holds the arcade's settings: free play or the price of a game, the difficulty, seconds more or less for
+each part of the race, and sound during the attract mode. (The arcade keeps them in a memory chip and has no switches
+for them.) They are saved. Free play is on until you change it: the game then asks for the start button instead of coins.
+
+*Arcade test menu* is the machine's own. There, 9 moves and F2 chooses.
+
+## Network game
+
+Two Amigas race each other, each with its own screen, over a local network or the internet:
+
+1. On the first: pause menu, *Network game*, *Host a game*. It shows its address.
+2. On the second: *Network game*, *Join a game at*, type that address, Return.
+3. Both machines start anew. Each player presses start (1 on the keyboard), the second one while the first is still
+   choosing a car.
+
+The host is the left seat, the other the right one, and both use player 1's keys or pad. The host's dip switches count.
+Either player's pause stops both. When one leaves, the other machine goes back to playing alone.
+
+Both machines run the whole game and exchange only what the players do, so the speed is that of the slower Amiga, and
+steering answers a few frames later than alone: 2 on a fast network, more the longer messages take. Use the same version
+on both. For play over the internet the host's router has to pass the TCP port (4992) on to the Amiga. The connection is
+not encrypted, and whoever connects first is the other player.
 
 ## Building
 
@@ -94,8 +127,11 @@ It needs Docker and git; `test` needs gcc and make instead of Docker. The game's
 `patches/outrunners-amiga.patch`; nothing of them is kept in this repository.
 
 - `src/main.c`: the front-end (frame, controls, saved files)
+- `src/menu.c`, `src/dips.c`: the pause menu, and the settings it changes
+- `src/net.c`: the network game
 - `src/video_fast.c`: the board's video, rewritten for a 68k
-- `src/os_*.c`: screen, keyboard and pads, AHI, timer, and the game's tasks
+- `src/os_*.c`: screen, keyboard and pads, AHI, timer, TCP/IP, and the game's tasks
+- `test/os_pc.c`: the same for a PC, with keys from a script and pictures into files (`make pc`)
 - `src/selftest.c`: `TEST`
 
 ## What has been tested
@@ -109,7 +145,14 @@ It needs Docker and git; `test` needs gcc and make instead of Docker. The game's
 - The screen mode requester, and scaling on 640x480, 800x600, 1280x720 and AGA 640x512.
 - AHI took the sound, but nobody has listened to it there.
 
-**Not tested:** a whole race to a goal, two players, and that the saved settings come back.
+- The pause menu, changed settings kept over a restart, playing with coins, and the arcade's test menu: on a PC with
+  `test/os_pc.c`, and the menu's pages in the emulator.
+- The network game: pairs of PC copies through thousands of frames of head-to-head racing, the game's memory the same on
+  both at every frame, also over a slow, broken-up connection; pausing, leaving, nobody there, and games made to
+  differ. Two emulated Amigas linked, raced and paused.
+
+**Not tested:** a whole race to a goal, two players on one Amiga, and a network game between real Amigas or over the
+internet.
 
 ## Licenses
 

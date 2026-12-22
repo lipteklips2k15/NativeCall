@@ -12,6 +12,9 @@
 #include "sound/output.h"
 #include "game/assets.h"
 
+#include "dips.h"
+#include "menu.h"
+#include "net.h"
 #include "os.h"
 #include "selftest.h"
 #include "video_fast.h"
@@ -34,6 +37,7 @@ const uint32_t *assets_sprite_words(uint32_t place, uint32_t *count);   /* (patc
 #define BACKUP_RAM_SIZE   0xfa
 #define EEPROM_FILE       "PROGDIR:orunners.eeprom"         /* the PC port's files, byte for byte */
 #define BACKUP_RAM_FILE   "PROGDIR:orunners.bookkeeping"
+#define ADDRESS_FILE      "PROGDIR:orunners.network"        /* the last host joined */
 #define SKIP_MOST         5     /* pictures left out in a row */
 #define SOUND_FRAMES_MOST 6     /* sound waiting beyond this many frames is dropped */
 #define MAIN_STACK        (512u << 10)
@@ -41,7 +45,7 @@ const uint32_t *assets_sprite_words(uint32_t place, uint32_t *count);   /* (patc
 /* raw key codes */
 enum
 {
-    KEY_1 = 0x01, KEY_2 = 0x02, KEY_5 = 0x05, KEY_6 = 0x06, KEY_9 = 0x09, KEY_Q = 0x10, KEY_A = 0x20,
+    KEY_1 = 0x01, KEY_2 = 0x02, KEY_5 = 0x05, KEY_6 = 0x06, KEY_9 = 0x09, KEY_Q = 0x10, KEY_P = 0x19, KEY_A = 0x20,
     KEY_BRACKET_LEFT = 0x1a, KEY_BRACKET_RIGHT = 0x1b, KEY_SPACE = 0x40, KEY_ESCAPE = 0x45,
     KEY_UP = 0x4c, KEY_DOWN = 0x4d, KEY_RIGHT = 0x4e, KEY_LEFT = 0x4f, KEY_F2 = 0x51, KEY_F3 = 0x52, KEY_F4 = 0x53
 };
@@ -60,23 +64,43 @@ static int lists_skipped, pictures_skipped;
 static uint32_t second_start, pictures, frames_run;
 static uint64_t drawing_time;
 
+/* why the game stops, and so what comes after */
+static enum { STOP_QUIT, STOP_RESTART, STOP_HOST, STOP_JOIN } stop_reason;
+static bool menu_wanted;
+static int test_frames;             /* the test button is held for the menu */
+static bool borrowed;               /* the memories are a network game's host's: not to be saved */
+static uint64_t sound_base;         /* the sound's clock goes on when the board's starts again */
+static char host_address[64];
+static uint32_t end_at;             /* SECONDS */
+
 static uint8_t backup_ram_saved[BACKUP_RAM_SIZE];
 static int wheel[PLAYERS] = { WHEEL_CENTRE, WHEEL_CENTRE }, gas[PLAYERS], brake[PLAYERS];
 
 /* ---- what the board keeps with the power off ---- */
+
+static void eeprom_to_bytes(uint8_t *bytes)
+{
+    for (int word = 0; word < S32_EEPROM_WORDS; word++)
+    {
+        bytes[word * 2] = (uint8_t)s32_board.eeprom.data[word];
+        bytes[word * 2 + 1] = (uint8_t)(s32_board.eeprom.data[word] >> 8);
+    }
+}
+
+static void eeprom_from_bytes(const uint8_t *bytes)
+{
+    for (int word = 0; word < S32_EEPROM_WORDS; word++)
+        s32_board.eeprom.data[word] = (uint16_t)(bytes[word * 2] | bytes[word * 2 + 1] << 8);
+}
 
 static void save_eeprom(void)
 {
     uint8_t bytes[S32_EEPROM_WORDS * 2];
     FILE *file;
 
-    if (!s32_board.eeprom.dirty || !(file = fopen(EEPROM_FILE, "wb")))
+    if (borrowed || !s32_board.eeprom.dirty || !(file = fopen(EEPROM_FILE, "wb")))
         return;
-    for (int word = 0; word < S32_EEPROM_WORDS; word++)
-    {
-        bytes[word * 2] = (uint8_t)s32_board.eeprom.data[word];
-        bytes[word * 2 + 1] = (uint8_t)(s32_board.eeprom.data[word] >> 8);
-    }
+    eeprom_to_bytes(bytes);
     if (fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes))
         s32_board.eeprom.dirty = false;
     fclose(file);
@@ -90,8 +114,7 @@ static void load_eeprom(void)
     if (!file)
         return;
     if (fread(bytes, 1, sizeof(bytes), file) == sizeof(bytes))
-        for (int word = 0; word < S32_EEPROM_WORDS; word++)
-            s32_board.eeprom.data[word] = (uint16_t)(bytes[word * 2] | bytes[word * 2 + 1] << 8);
+        eeprom_from_bytes(bytes);
     fclose(file);
 }
 
@@ -100,8 +123,13 @@ static void swap_halfwords(uint8_t *to, const uint8_t *from)
 {
     for (int at = 0; at < BACKUP_RAM_SIZE; at += 2)
     {
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
         to[at] = from[at + 1];
         to[at + 1] = from[at];
+#else
+        to[at] = from[at];          /* (test/os_pc.c's) */
+        to[at + 1] = from[at + 1];
+#endif
     }
 }
 
@@ -111,7 +139,7 @@ static void save_backup_ram(void)
     uint8_t bytes[BACKUP_RAM_SIZE];
     FILE *file;
 
-    if (memcmp(kept, backup_ram_saved, BACKUP_RAM_SIZE) == 0 || !(file = fopen(BACKUP_RAM_FILE, "wb")))
+    if (borrowed || memcmp(kept, backup_ram_saved, BACKUP_RAM_SIZE) == 0 || !(file = fopen(BACKUP_RAM_FILE, "wb")))
         return;
     swap_halfwords(bytes, kept);
     if (fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes))
@@ -233,11 +261,27 @@ static int press(int position, bool held)
     return clamp(position + (held ? PEDAL_PRESS : -PEDAL_LIFT), 0, 0xff);
 }
 
+static void stop(int reason)
+{
+    stop_reason = reason;
+    program_stop();
+}
+
 /* The keys that are the port's own. false: the player leaves */
 static bool port_keys(void)
 {
-    if (!os_poll_events() || os_key_pressed(KEY_ESCAPE))
+    static uint32_t pad_before;
+    const uint32_t pad = os_pad(1);
+
+    if (!os_poll_events())
         return false;
+    while (os_typed())
+        ;
+    /* (the green button is the coin's, when there are coins) */
+    if (os_key_pressed(KEY_ESCAPE) || os_key_pressed(KEY_P)
+        || ((pad & ~pad_before & PAD_GREEN) && dips_free_play()))
+        menu_wanted = true;
+    pad_before = pad;
     if (os_key_pressed(KEY_F3))
     {
         show_fps = !show_fps;
@@ -247,50 +291,142 @@ static bool port_keys(void)
     {
         shown_screen ^= 1;
         video_fast_screens(1u << shown_screen);
+        menu_set_up(display, 1, shown_screen);
     }
     return true;
+}
+
+/* A seat's controls: player 1 has the keyboard and the joystick port, player 2 the other port, when a joypad and
+   not the mouse is in it */
+static struct seat_input read_seat(int player)
+{
+    const uint32_t pad = os_pad(player == 0 ? 1 : 0);
+    const uint8_t *keys = os_keys;
+    const bool first = player == 0;
+    struct seat_input seat;
+
+    wheel[player] = steer(wheel[player], (first && keys[KEY_LEFT]) || (pad & PAD_LEFT),
+        (first && keys[KEY_RIGHT]) || (pad & PAD_RIGHT));
+    gas[player] = press(gas[player], (first && keys[KEY_UP]) || (pad & PAD_RED));
+    brake[player] = press(brake[player], (first && keys[KEY_DOWN]) || (pad & PAD_BLUE));
+
+    /* the ports are active low: a cleared bit is a pressed button */
+    seat.port_a = (uint8_t)~(((first && keys[KEY_Q]) || (pad & (PAD_FORWARD | PAD_UP)) ? 0x01 : 0)
+        | ((first && keys[KEY_A]) || (pad & (PAD_REVERSE | PAD_DOWN)) ? 0x02 : 0));
+    seat.port_b = (uint8_t)~(((first && keys[KEY_SPACE]) || (pad & PAD_YELLOW) ? 0x01 : 0)
+        | (first && keys[KEY_BRACKET_LEFT] ? 0x02 : 0) | (first && keys[KEY_BRACKET_RIGHT] ? 0x04 : 0));
+    seat.port_e = (uint8_t)~((keys[KEY_5 + player] || (pad & PAD_GREEN) ? 0x04 : 0)
+        | (keys[KEY_1 + player] || (pad & PAD_PLAY) ? 0x10 : 0));
+    seat.wheel = (uint8_t)wheel[player];
+    seat.gas = (uint8_t)gas[player];
+    seat.brake = (uint8_t)brake[player];
+    return seat;
+}
+
+/* While the other machine is waited for */
+static bool wait_for_other(uint32_t waited, bool other_paused)
+{
+    static int said;                /* what is on the screen: 1 waiting, 2 paused */
+    const int say = other_paused ? 2 : 1;
+
+    if (waited < 300 && !other_paused)
+    {
+        said = 0;
+        return true;
+    }
+    if (said != say)
+    {
+        menu_message(other_paused ? "The other player has paused.\n\nEscape: leave the game"
+            : "Waiting for the other player...\n\nEscape: leave the game");
+        said = say;
+    }
+    return !menu_cancelled();
+}
+
+/* Both seats' controls for this frame. false: the network game is over */
+static bool network_controls(struct seat_input seats[2])
+{
+    const uint64_t start = os_us();
+    struct seat_input mine = seats[0];
+    enum net_result result;
+
+    mine.port_e |= (uint8_t)~0x14;  /* (start and coin; not the service and test buttons) */
+    result = net_frame(&mine, net_sum_due() ? dips_game_sum() : 0, seats, wait_for_other);
+    if (result == NET_OK)
+    {
+        next_frame += os_us() - start;      /* (waiting is not being slow: no pictures left out for it) */
+        return true;
+    }
+    if (result != NET_CANCELLED)
+        menu_message_wait(result == NET_LEFT ? "The other player has left."
+            : "The two games are no longer the\nsame. The network game ends here.", 4000);
+    return false;
 }
 
 static void on_controls_update(void)
 {
     s32_inputs *input = &s32_board.input;
+    struct seat_input seats[2];
 
-    if (!port_keys() || (arguments.seconds && os_ms() >= arguments.seconds * 1000))
+    if (!port_keys() || (end_at && os_ms() >= end_at))
     {
-        program_stop();
+        stop(STOP_QUIT);
+        return;
+    }
+    seats[0] = read_seat(0);
+    seats[1] = read_seat(1);
+    if (net_playing() && !network_controls(seats))
+    {
+        stop(STOP_RESTART);
         return;
     }
     for (int player = 0; player < PLAYERS; player++)
     {
-        /* (player 2 has the other port, when a joypad and not the mouse is in it) */
-        const uint32_t pad = os_pad(player == 0 ? 1 : 0);
-        const uint8_t *keys = os_keys;
-        const bool first = player == 0;
-        const bool up = pad & (PAD_FORWARD), down = pad & (PAD_REVERSE);
-
-        wheel[player] = steer(wheel[player], (first && keys[KEY_LEFT]) || (pad & PAD_LEFT),
-            (first && keys[KEY_RIGHT]) || (pad & PAD_RIGHT));
-        gas[player] = press(gas[player], (first && keys[KEY_UP]) || (pad & PAD_RED));
-        brake[player] = press(brake[player], (first && keys[KEY_DOWN]) || (pad & PAD_BLUE));
-
-        /* the ports are active low: a cleared bit is a pressed button */
-        input->port_a[player] = (uint8_t)~(((first && keys[KEY_Q]) || up || (pad & PAD_UP) ? 0x01 : 0)
-            | ((first && keys[KEY_A]) || down || (pad & PAD_DOWN) ? 0x02 : 0));
-        input->port_b[player] = (uint8_t)~(((first && keys[KEY_SPACE]) || (pad & PAD_YELLOW) ? 0x01 : 0)
-            | (first && keys[KEY_BRACKET_LEFT] ? 0x02 : 0) | (first && keys[KEY_BRACKET_RIGHT] ? 0x04 : 0));
-        input->port_e[player] = (uint8_t)~((keys[KEY_5 + player] || (pad & PAD_GREEN) ? 0x04 : 0)
-            | (keys[KEY_1 + player] || (pad & PAD_PLAY) ? 0x10 : 0));
+        input->port_a[player] = seats[player].port_a;
+        input->port_b[player] = seats[player].port_b;
+        input->port_e[player] = seats[player].port_e;
     }
-    if (os_keys[KEY_9])
-        input->port_e[0] &= (uint8_t)~0x01;
-    if (os_keys[KEY_F2])
-        input->port_e[0] &= (uint8_t)~0x02;
-    input->analog[0] = (uint8_t)wheel[0];
-    input->analog[1] = (uint8_t)gas[0];
-    input->analog[2] = (uint8_t)brake[0];
-    input->analog[3] = (uint8_t)wheel[1];
-    input->analog[6] = (uint8_t)gas[1];
-    input->analog[7] = (uint8_t)brake[1];
+    if (!net_playing())
+    {
+        if (os_keys[KEY_9])
+            input->port_e[0] &= (uint8_t)~0x01;
+        if (os_keys[KEY_F2] || test_frames)
+            input->port_e[0] &= (uint8_t)~0x02;
+        if (test_frames)
+            test_frames--;
+    }
+    input->analog[0] = seats[0].wheel;
+    input->analog[1] = seats[0].gas;
+    input->analog[2] = seats[0].brake;
+    input->analog[3] = seats[1].wheel;
+    input->analog[6] = seats[1].gas;
+    input->analog[7] = seats[1].brake;
+}
+
+static void pause_game(void)
+{
+    const uint32_t start = os_ms();
+    enum menu_choice choice;
+
+    menu_wanted = false;
+    net_pause(true);
+    choice = menu_pause(&show_fps, host_address, net_playing());
+    os_display_text(NULL);
+    if (end_at)
+        end_at += os_ms() - start;
+    next_frame = os_us();
+    second_start = os_ms();
+    pictures = frames_run = 0;
+    drawing_time = 0;
+    switch (choice)
+    {
+        case MENU_RESUME:  net_pause(false); break;
+        case MENU_TEST:    test_frames = 4; break;
+        case MENU_RESTART: stop(STOP_RESTART); break;
+        case MENU_QUIT:    stop(STOP_QUIT); break;
+        case MENU_HOST:    stop(STOP_HOST); break;
+        case MENU_JOIN:    stop(STOP_JOIN); break;
+    }
 }
 
 /* ---- the frame ---- */
@@ -319,7 +455,7 @@ static void on_frame_done(void)
 
         if (s32_board.time_passes)
             s32_board.time_passes(s32_board.cycles);
-        sound_end_frame(s32_board.cycles);
+        sound_end_frame(sound_base + s32_board.cycles);
         mix = sound_frame_mix(&count);
         os_sound_queue(mix, (uint32_t)count, sound_mix_rate() / S32_FRAME_RATE * SOUND_FRAMES_MOST);
     }
@@ -330,6 +466,8 @@ static void on_frame_done(void)
     }
     count_frame();
     pace();
+    if (menu_wanted)
+        pause_game();
 }
 
 static void on_irq_changed(bool asserted)
@@ -411,6 +549,115 @@ static bool open_display(void)
     return true;
 }
 
+/* ---- a network game's start ---- */
+
+static void load_address(void)
+{
+    FILE *file = fopen(ADDRESS_FILE, "r");
+
+    if (arguments.join[0])
+        strcpy(host_address, arguments.join);
+    else if (file && fscanf(file, "%63s", host_address) != 1)
+        host_address[0] = '\0';
+    if (file)
+        fclose(file);
+}
+
+static void save_address(void)
+{
+    FILE *file = fopen(ADDRESS_FILE, "w");
+
+    if (!file)
+        return;
+    fprintf(file, "%s\n", host_address);
+    fclose(file);
+}
+
+static bool still_patient(uint32_t waited, bool other_paused)
+{
+    (void)other_paused;
+    return waited < 15000 && !menu_cancelled();
+}
+
+/* Finds the other machine and agrees on the start; the host's memories are in the board. false: no game, and the
+   player knows */
+static bool find_other(bool host, struct net_start *start)
+{
+    const int port = arguments.port ? (int)arguments.port : NET_PORT;
+    const char *problem = host ? os_net_listen(port) : os_net_connect(host_address, port);
+    char text[200], own[40];
+    int state;
+
+    if (!problem)
+    {
+        if (host)
+        {
+            os_net_address(own);
+            snprintf(text, sizeof(text), "Waiting for the other player.\n\nThis Amiga's address:\n  %s\n\nEscape: cancel",
+                own);
+        }
+        else
+            snprintf(text, sizeof(text), "Calling\n  %.34s\n\nEscape: cancel", host_address);
+        menu_message(text);
+        while ((state = host ? os_net_accept() : os_net_connected()) == 0)
+        {
+            if (menu_cancelled())
+            {
+                os_net_close();
+                return false;
+            }
+            os_wait_until(os_us() + 20000);
+        }
+        if (state < 0)
+            problem = "Nobody is hosting there.";
+        else
+        {
+            if (!host)
+                save_address();
+            menu_message("Connected. Starting...");
+            problem = net_begin(host, start, still_patient);
+        }
+    }
+    if (!problem)
+        return true;
+    os_net_close();
+    menu_message_wait(problem, 5000);
+    return false;
+}
+
+/* ---- the machine ---- */
+
+static void sound_time_passes(uint64_t cycles)
+{
+    sound_run(sound_base + cycles);
+}
+
+/* On from cold, with this machine's own memories or 'start's */
+static void power_on(const struct net_start *start)
+{
+    sound_base += s32_board.cycles;
+    s32_init(NULL);
+    borrowed = start != NULL && !net_is_host();
+    if (start)
+    {
+        eeprom_from_bytes(start->eeprom);
+        swap_halfwords(&s32_board.shared_ram[BACKUP_RAM_START], start->backup_ram);
+    }
+    else
+    {
+        load_eeprom();
+        load_backup_ram();
+    }
+    program_reset();
+}
+
+static void show_seat(int screen)
+{
+    shown_screen = screen;
+    video_fast_screens(arguments.both ? 3 : 1u << screen);
+    menu_set_up(display, arguments.both ? 2 : 1, screen);
+}
+
 static void play(void)
 {
     s32_board.irq_changed = on_irq_changed;
@@ -424,18 +671,48 @@ static void play(void)
     s32_board.sprites_due = on_sprites_due;
     s32_board.frame_shown = on_frame_shown;
     if (sound)
+    {
         game_sound_open();
-    load_eeprom();
-    load_backup_ram();
-    program_reset();
+        s32_board.time_passes = sound_time_passes;
+    }
     program_frame_done = on_frame_done;
-    next_frame = os_us();
-    second_start = os_ms();
+    load_address();
+    show_seat(shown_screen);
     if (arguments.seconds)
-        arguments.seconds += os_ms() / 1000;    /* (of play, not of loading) */
-    program_run();
-    save_eeprom();
-    save_backup_ram();
+        end_at = os_ms() + arguments.seconds * 1000;    /* (of play, not of loading) */
+    stop_reason = arguments.host ? STOP_HOST : (arguments.join[0] ? STOP_JOIN : STOP_RESTART);
+    while (stop_reason != STOP_QUIT)
+    {
+        const bool host = stop_reason == STOP_HOST;
+        struct net_start start;
+        bool linked = false;
+
+        power_on(NULL);
+        if (host || stop_reason == STOP_JOIN)
+        {
+            eeprom_to_bytes(start.eeprom);
+            swap_halfwords(start.backup_ram, &s32_board.shared_ram[BACKUP_RAM_START]);
+            if ((linked = find_other(host, &start)))
+            {
+                power_on(&start);
+                show_seat(host ? 0 : 1);
+            }
+        }
+        os_display_clear();
+        menu_wanted = false;
+        next_frame = os_us();
+        second_start = os_ms();
+        stop_reason = STOP_QUIT;
+        program_run();
+        save_eeprom();
+        save_backup_ram();
+        os_free_game_tasks();
+        if (linked)
+        {
+            net_end();
+            show_seat(arguments.right);
+        }
+    }
 }
 
 static int port_main(void)

@@ -19,6 +19,7 @@ struct Library *CyberGfxBase;
 struct Library *LowLevelBase;
 struct Device *TimerBase;
 struct Library *AslBase;
+struct Library *KeymapBase;
 
 static struct MsgPort *timer_port;
 static struct timerequest *timer_io;
@@ -75,6 +76,7 @@ int os_open(void)
     }
     CyberGfxBase = OpenLibrary("cybergraphics.library", 41);    /* optional: RTG */
     AslBase = OpenLibrary("asl.library", 38);                  /* optional: the screen mode requester */
+    KeymapBase = OpenLibrary("keymap.library", 37);
     LowLevelBase = OpenLibrary("lowlevel.library", 40);         /* optional: joypads */
     timer_port = CreateMsgPort();
     timer_io = timer_port ? (struct timerequest *)CreateIORequest(timer_port, sizeof(*timer_io)) : NULL;
@@ -91,14 +93,14 @@ int os_open(void)
 
 int os_arguments(struct os_arguments *arguments)
 {
-    enum { ASSETS, BOTH, RIGHT, MODE, NOSOUND, FPS, TEST, SECONDS, SIZE, ARGB, INTEGER, AUTO, UNIT, COUNT };
+    enum { ASSETS, BOTH, RIGHT, MODE, NOSOUND, FPS, TEST, SECONDS, SIZE, ARGB, INTEGER, AUTO, UNIT, HOST, JOIN, PORT, COUNT };
     LONG values[COUNT] = { 0 };
     struct RDArgs *read;
 
     memset(arguments, 0, sizeof(*arguments));
     if (!((struct Process *)FindTask(NULL))->pr_CLI)
         return 1;
-    read = ReadArgs((STRPTR)"ASSETS/K,BOTH/S,RIGHT/S,MODE/K,NOSOUND/S,FPS/S,TEST/S,SECONDS/K/N,SIZE/K/N,ARGB/S,INTEGER/S,AUTO/S,UNIT/K/N", values, NULL);
+    read = ReadArgs((STRPTR)"ASSETS/K,BOTH/S,RIGHT/S,MODE/K,NOSOUND/S,FPS/S,TEST/S,SECONDS/K/N,SIZE/K/N,ARGB/S,INTEGER/S,AUTO/S,UNIT/K/N,HOST/S,JOIN/K,PORT/K/N", values, NULL);
     if (!read)
     {
         PrintFault(IoErr(), (STRPTR)"OutRunners");
@@ -108,6 +110,10 @@ int os_arguments(struct os_arguments *arguments)
         strncpy(arguments->assets, (const char *)values[ASSETS], sizeof(arguments->assets) - 1);
     arguments->both = values[BOTH] != 0;
     arguments->right = values[RIGHT] != 0;
+    arguments->host = values[HOST] != 0;
+    if (values[JOIN])
+        snprintf(arguments->join, sizeof(arguments->join), "%s", (const char *)values[JOIN]);
+    arguments->port = values[PORT] ? *(const ULONG *)values[PORT] : 0;
     arguments->mode = values[MODE] ? strtoul((const char *)values[MODE], NULL, 0) : 0;
     arguments->no_sound = values[NOSOUND] != 0;
     arguments->fps = values[FPS] != 0;
@@ -124,6 +130,7 @@ int os_arguments(struct os_arguments *arguments)
 
 void os_close(void)
 {
+    os_net_close();
     os_sound_close();
     os_display_close();
     if (timer_open)
@@ -135,6 +142,9 @@ void os_close(void)
     if (timer_port)
         DeleteMsgPort(timer_port);
     timer_port = NULL;
+    if (KeymapBase)
+        CloseLibrary(KeymapBase);
+    KeymapBase = NULL;
     if (AslBase)
         CloseLibrary(AslBase);
     AslBase = NULL;

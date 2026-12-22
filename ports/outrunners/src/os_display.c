@@ -16,6 +16,8 @@
 #include <proto/cybergraphics.h>
 #include <proto/lowlevel.h>
 #include <proto/asl.h>
+#include <proto/keymap.h>
+#include <graphics/text.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -30,6 +32,7 @@ extern struct GfxBase *GfxBase;
 extern struct Library *CyberGfxBase;
 extern struct Library *LowLevelBase;
 extern struct Library *AslBase;
+extern struct Library *KeymapBase;
 
 static struct Screen *screen;
 static struct Window *window;
@@ -46,6 +49,8 @@ static struct os_display display = { 0, pixels, 0, 0, "" };
 
 uint8_t os_keys[128];
 static uint8_t pressed[128];
+static char typed[16];
+static unsigned typed_in, typed_out;
 
 /* ---- the pixel formats ---- */
 
@@ -521,7 +526,69 @@ void os_display_text(const char *text)
     Text(port, (STRPTR)text, strlen(text));
 }
 
+/* ---- letters for the menu: the ROM's own ---- */
+
+const uint8_t *os_letter(char letter)
+{
+    static uint8_t all[96][8];
+    static BOOL ready;
+
+    if (!ready)
+    {
+        struct TextAttr wanted = { (STRPTR)"topaz.font", 8, 0, FPF_ROMFONT };
+        struct TextFont *font = OpenFont(&wanted);
+
+        ready = TRUE;
+        if (font)
+        {
+            const ULONG *places = (const ULONG *)font->tf_CharLoc;
+            const UBYTE *bits = (const UBYTE *)font->tf_CharData;
+
+            for (int index = 0; index < 96; index++)
+            {
+                const int code = index + 32;
+                ULONG place, width;
+
+                if (code < font->tf_LoChar || code > font->tf_HiChar)
+                    continue;
+                place = places[code - font->tf_LoChar] >> 16;
+                width = places[code - font->tf_LoChar] & 0xffff;
+                for (int row = 0; row < 8 && row < font->tf_YSize; row++)
+                    for (ULONG column = 0; column < 8 && column < width; column++)
+                    {
+                        const ULONG bit = place + column;
+
+                        if (bits[row * font->tf_Modulo + bit / 8] & 0x80 >> (bit & 7))
+                            all[index][row] |= 0x80 >> column;
+                    }
+            }
+            CloseFont(font);
+        }
+    }
+    return all[(UBYTE)letter >= 32 && (UBYTE)letter < 128 ? letter - 32 : 0];
+}
+
 /* ---- the controls ---- */
+
+static void keep_typed(UWORD code, UWORD qualifier)
+{
+    struct InputEvent event;
+    char text[4];
+
+    if (!KeymapBase)
+        return;
+    memset(&event, 0, sizeof(event));
+    event.ie_Class = IECLASS_RAWKEY;
+    event.ie_Code = code;
+    event.ie_Qualifier = qualifier;
+    if (MapRawKey(&event, (STRPTR)text, sizeof(text), NULL) == 1 && typed_in - typed_out < sizeof(typed))
+        typed[typed_in++ % sizeof(typed)] = text[0];
+}
+
+char os_typed(void)
+{
+    return typed_in == typed_out ? 0 : typed[typed_out++ % sizeof(typed)];
+}
 
 int os_poll_events(void)
 {
@@ -539,7 +606,10 @@ int os_poll_events(void)
         {
             os_keys[code & 127] = !(code & IECODE_UP_PREFIX);
             if (!(code & IECODE_UP_PREFIX))
+            {
                 pressed[code & 127] = 1;
+                keep_typed(code, qualifier);
+            }
         }
     }
     return !(SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C);
